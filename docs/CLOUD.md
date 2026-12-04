@@ -66,6 +66,28 @@ anything reading a scale rather than owning one.
 Timestamps are set by the server, not the device — the ESP32 has no battery-backed
 clock and needs no NTP for this.
 
+### The weighing as a chip scan
+
+Each completed weighing is also reported to TigerTag's analytics, the same way the
+mobile app and Tiger Studio report a chip they read: one `GET` to
+`api.tigertag.io/api:tigertag/analytics/tag` carrying the event as base64 JSON in
+the `X-TigerTag-Analytics` header (contract v2, `docs/analytics.md` in
+TigerTag-Manager). This is what puts a scale's weighings in a filament brand's
+dashboard: scans per day, per country, per series.
+
+The event carries `Operation: read`, `App` and `Reader: scale`,
+`Device: TigerScale V3`, `Platform: esp32`, the firmware version, the account,
+the chip's `UidHex` (and its decimal `Uid`), the spool id, the format read from
+the chip (`TigerTag`, `TigerTag+`, or `unknown` for a linked maker chip), the
+product, brand and material ids when the chip carries them, and the net weight.
+It carries no position (`Location: "0.0,0.0"`): Xano places it from the scale's
+own IP. A fresh random `EventId` per event and a `Session` per boot.
+
+It is sent only for the scale's own weighings, after the weight is written and on
+screen, never retried, and the same chip weighed again within a minute is not
+reported twice. A failure is one `SCAN_EVENT FAIL` line in the log and changes
+nothing else.
+
 ## Remote commands
 
 The device polls a Firestore command queue under

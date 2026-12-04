@@ -27,32 +27,32 @@ the source, so this table cannot silently disagree with the file.
 |---|------|-------|
 | 1 | Hardware configuration (pins, defines) | 259–452 |
 | 2 | OTA configuration | 453–485 |
-| 3 | Forward declarations | 486–790 |
-| 4 | Weight rounding | 791–823 |
-| 5 | Global objects (incl. `PN532Reader`, RF tuning) | 824–1749 |
-| 6 | Configuration variables | 1750–2179 |
-| 7 | Display / weigh rendering | 2180–2967 |
-| 8 | Cloud parsing | 2968–2982 |
-| 9 | WiFi setup + every touch/LVGL settings screen | 2983–8173 |
-| 10 | LittleFS | 8174–8473 |
-| 11 | Firebase authentication + Firestore | 8474–10156 |
-| 13 | WebSocket | 10157–10183 |
-| 14 | Cloud worker task (core 0) | 10184–10318 |
-| 15 | Unified WS frame builder | 10319–10443 |
-| 16 | Weight filter helpers | 10444–10458 |
-| 17 | Post-send state reset | 10459–10479 |
-| 18 | Shared weight push handler | 10480–10583 |
-| 19 | Web server (all HTTP routes) | 10584–11612 |
-| 20 | Cloud communication | 11613–11795 |
-| 21 | Weigh workflow state machine | 11796–12303 |
-| 22 | mDNS | 12304–12341 |
-| 23 | Scale (HX711 init, filtering, calibration) | 12342–12512 |
-| AUDIO | ES8311 codec beep (I2S slave, I2C 0x18) | 12513–12630 |
-| 24 | RFID (PN532 via `PN532Reader`, tag reading) | 12631–13713 |
-| 25 | OTA (firmware + filesystem update) | 13714–14393 |
-| LVGL | LVGL bridge + main weigh screen | 14394–15347 |
-| LIVE | Remote live view: the screen out, taps back in | 15348–16197 |
-| 26 | `setup()` + `loop()` | 16198–17483 |
+| 3 | Forward declarations | 486–791 |
+| 4 | Weight rounding | 792–824 |
+| 5 | Global objects (incl. `PN532Reader`, RF tuning) | 825–1750 |
+| 6 | Configuration variables | 1751–2201 |
+| 7 | Display / weigh rendering | 2202–2989 |
+| 8 | Cloud parsing | 2990–3004 |
+| 9 | WiFi setup + every touch/LVGL settings screen | 3005–8195 |
+| 10 | LittleFS | 8196–8495 |
+| 11 | Firebase authentication + Firestore | 8496–10178 |
+| 13 | WebSocket | 10179–10205 |
+| 14 | Cloud worker task (core 0) | 10206–10344 |
+| 15 | Unified WS frame builder | 10345–10469 |
+| 16 | Weight filter helpers | 10470–10484 |
+| 17 | Post-send state reset | 10485–10505 |
+| 18 | Shared weight push handler | 10506–10609 |
+| 19 | Web server (all HTTP routes) | 10610–11638 |
+| 20 | Cloud communication | 11639–11962 |
+| 21 | Weigh workflow state machine | 11963–12472 |
+| 22 | mDNS | 12473–12510 |
+| 23 | Scale (HX711 init, filtering, calibration) | 12511–12681 |
+| AUDIO | ES8311 codec beep (I2S slave, I2C 0x18) | 12682–12799 |
+| 24 | RFID (PN532 via `PN532Reader`, tag reading) | 12800–13891 |
+| 25 | OTA (firmware + filesystem update) | 13892–14571 |
+| LVGL | LVGL bridge + main weigh screen | 14572–15511 |
+| LIVE | Remote live view: the screen out, taps back in | 15512–16361 |
+| 26 | `setup()` + `loop()` | 16362–17647 |
 
 Two gaps and two oddities in that numbering, all deliberate:
 
@@ -73,65 +73,65 @@ Two gaps and two oddities in that numbering, all deliberate:
 
 | Function | Line | Section |
 |----------|------|---------|
-| `axpRead` | 581 | §3 |
-| `axpChargeState` | 704 | §3 |
-| `axpBatteryLevel` | 716 | §3 |
-| `pollBatteryState` | 643 | §3 |
-| `roundWeight` | 794 | §4 |
-| `applyPN532RfTuning` | 1246 | §5 |
-| `runScreensaver` | 2233 | §7 |
-| `displayWeightWithState` | 2676 | §7 |
-| `tsPollLoop` | 3175 | §9 |
-| `tsBtn` | 3212 | §9 |
-| `tsKeyboard` | 3623 | §9 |
-| `wifiTouchConfigure` | 3996 | §9 |
-| `tsNumericInput` | 4151 | §9 |
-| `runCalibrationWizard` | 4323 | §9 |
-| `runLanguageSettings` | 4825 | §9 |
-| `runHardwareTest` | 5256 | §9 |
-| `lvglAskYesNo` | 5735 | §9 |
-| `runOtaMenu` | 7155 | §9 |
-| `runSettingsMenu` | 7521 | §9 |
-| `setupWiFi` | 8114 | §9 |
-| `setupFileSystem` | 8288 | §10 |
-| `firebaseSignIn` | 8485 | §11 |
-| `fetchApiKeyFromFirestore` | 8571 | §11 |
-| `syncClockFromFirestore` | 8729 | §11 |
-| `readInventoryContainerWeight` | 9142 | §11 |
-| `pushLatestEventToFirestore` | 9843 | §11 |
-| `buildWsFrame` | 10326 | §15 |
-| `resetWeightFilters` | 10447 | §16 |
-| `resetAfterSuccessfulSend` | 10462 | §17 |
-| `handleWeightPushBody` | 10483 | §18 |
-| `setupWebServer` | 10588 | §19 |
-| `sendSingleUidToCloud` | 11616 | §20 |
-| `parseCloudSpoolMeta` | 11672 | §20 |
-| `pushWeightToCloud` | 11722 | §20 |
-| `fetchMetaFromApiByUid` | 11760 | §20 |
-| `handleWeighWorkflow` | 11849 | §21 |
-| `startMDNS` | 12307 | §22 |
-| `setupScale` | 12345 | §23 |
-| `isRapidChange` | 12376 | §23 |
-| `readWeight` | 12412 | §23 |
-| `playSoundTheme` | 12592 | §AUDIO |
-| `rfidSelectReader` | 12784 | §24 |
-| `normalizeRfidHwConfig` | 12838 | §24 |
-| `setupRFID` | 12848 | §24 |
-| `setupServo` | 13064 | §24 |
-| `processAutoTare` | 13078 | §24 |
-| `fetchMetaFromFirestore` | 13398 | §24 |
-| `readTigerTagMetadata` | 13500 | §24 |
-| `pollRFIDReader` | 13589 | §24 |
-| `recoverRFIDReaderIfNeeded` | 13672 | §24 |
-| `isDuplicateRecentUid` | 13692 | §24 |
-| `isUidLatched` | 13696 | §24 |
-| `finishRfidSession` | 13708 | §24 |
-| `otaApply` | 13901 | §25 |
-| `otaFetchLatest` | 14043 | §25 |
-| `lvglBuildMainScreen` | 14648 | §LVGL |
-| `lvglUpdateMainScreen` | 15076 | §LVGL |
-| `setup` | 16203 | §26 |
-| `loop` | 16392 | §26 |
+| `axpRead` | 582 | §3 |
+| `axpChargeState` | 705 | §3 |
+| `axpBatteryLevel` | 717 | §3 |
+| `pollBatteryState` | 644 | §3 |
+| `roundWeight` | 795 | §4 |
+| `applyPN532RfTuning` | 1247 | §5 |
+| `runScreensaver` | 2255 | §7 |
+| `displayWeightWithState` | 2698 | §7 |
+| `tsPollLoop` | 3197 | §9 |
+| `tsBtn` | 3234 | §9 |
+| `tsKeyboard` | 3645 | §9 |
+| `wifiTouchConfigure` | 4018 | §9 |
+| `tsNumericInput` | 4173 | §9 |
+| `runCalibrationWizard` | 4345 | §9 |
+| `runLanguageSettings` | 4847 | §9 |
+| `runHardwareTest` | 5278 | §9 |
+| `lvglAskYesNo` | 5757 | §9 |
+| `runOtaMenu` | 7177 | §9 |
+| `runSettingsMenu` | 7543 | §9 |
+| `setupWiFi` | 8136 | §9 |
+| `setupFileSystem` | 8310 | §10 |
+| `firebaseSignIn` | 8507 | §11 |
+| `fetchApiKeyFromFirestore` | 8593 | §11 |
+| `syncClockFromFirestore` | 8751 | §11 |
+| `readInventoryContainerWeight` | 9164 | §11 |
+| `pushLatestEventToFirestore` | 9865 | §11 |
+| `buildWsFrame` | 10352 | §15 |
+| `resetWeightFilters` | 10473 | §16 |
+| `resetAfterSuccessfulSend` | 10488 | §17 |
+| `handleWeightPushBody` | 10509 | §18 |
+| `setupWebServer` | 10614 | §19 |
+| `sendSingleUidToCloud` | 11642 | §20 |
+| `parseCloudSpoolMeta` | 11698 | §20 |
+| `pushWeightToCloud` | 11748 | §20 |
+| `fetchMetaFromApiByUid` | 11927 | §20 |
+| `handleWeighWorkflow` | 12016 | §21 |
+| `startMDNS` | 12476 | §22 |
+| `setupScale` | 12514 | §23 |
+| `isRapidChange` | 12545 | §23 |
+| `readWeight` | 12581 | §23 |
+| `playSoundTheme` | 12761 | §AUDIO |
+| `rfidSelectReader` | 12953 | §24 |
+| `normalizeRfidHwConfig` | 13007 | §24 |
+| `setupRFID` | 13017 | §24 |
+| `setupServo` | 13233 | §24 |
+| `processAutoTare` | 13247 | §24 |
+| `fetchMetaFromFirestore` | 13567 | §24 |
+| `readTigerTagMetadata` | 13677 | §24 |
+| `pollRFIDReader` | 13767 | §24 |
+| `recoverRFIDReaderIfNeeded` | 13850 | §24 |
+| `isDuplicateRecentUid` | 13870 | §24 |
+| `isUidLatched` | 13874 | §24 |
+| `finishRfidSession` | 13886 | §24 |
+| `otaApply` | 14079 | §25 |
+| `otaFetchLatest` | 14221 | §25 |
+| `lvglBuildMainScreen` | 14826 | §LVGL |
+| `lvglUpdateMainScreen` | 15254 | §LVGL |
+| `setup` | 16381 | §26 |
+| `loop` | 16570 | §26 |
 
 ## Landmines — read the note before editing these
 

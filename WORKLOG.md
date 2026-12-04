@@ -18,6 +18,10 @@ log lives in git history and the synthesised entry lives in the changelog.
 
 ---
 
+### Added
+
+- Each completed weighing is reported to TigerTag's analytics as a chip scan (Xano `analytics/tag`, contract v2: `Operation: read`, `App`/`Reader: scale`, `Device: TigerScale V3`, the chip's UID, format, product/brand/material ids and net weight), so a scale's weighings count in a brand's dashboard. Sent by `cloudWorkerTask` after the weight is written, fire-and-forget, one per chip per minute; the chip ids are kept from the RFID read in `gChipIds` and snapshotted on the loop thread (`prepareWeighingScan`, `reportWeighingScan`) (`TigerTagSplashESP32/TigerTagSplashESP32.ino`, `docs/CLOUD.md`).
+
 ### Changed
 
 - The share picture is tigersystem.io's TigerScale card (`https://tigersystem.io/en/tigerscale/opengraph-image`), the same as the Hub's own page, instead of the site's own `og.jpg` (`web-installer/index.html`).

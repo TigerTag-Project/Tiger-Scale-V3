@@ -17,32 +17,32 @@
 //   ---------------------------------------------------- -----------
 //   HARDWARE CONFIGURATION                                 259-  452
 //   OTA CONFIGURATION                                      453-  485
-//   FORWARD DECLARATIONS                                   486-  790
-//   WEIGHT ROUNDING                                        791-  823
-//   GLOBAL OBJECTS                                         824- 1749
-//   CONFIGURATION VARIABLES                               1750- 2179
-//   OLED DISPLAY                                          2180- 2967
-//   CLOUD PARSING                                         2968- 2982
-//   WIFI SETUP                                            2983- 8173
-//   LITTLEFS                                              8174- 8473
-//   FIREBASE AUTHENTICATION                               8474-10156
-//   WEBSOCKET                                            10157-10183
-//   CLOUD WORKER TASK  (non-blocking Firestore on core 0) 10184-10318
-//   UNIFIED WS FRAME BUILDER                             10319-10443
-//   WEIGHT FILTER HELPERS                                10444-10458
-//   POST-SEND STATE RESET (shared by all send paths)     10459-10479
-//   SHARED WEIGHT PUSH HANDLER (used by /api/weight and /api/push-weight) 10480-10583
-//   WEB SERVER                                           10584-11612
-//   CLOUD COMMUNICATION                                  11613-11795
-//   WEIGH WORKFLOW  (IDLE → SCANNING → STABLE_WAIT → SENDING) 11796-12303
-//   mDNS                                                 12304-12341
-//   SCALE                                                12342-12512
-//   ES8311 codec beep (I2S slave mode, Wire I2C @ 0x18)  12513-12630
-//   RFID                                                 12631-13713
-//   OTA — Over-the-air firmware + filesystem update    13714-14393
-//   LVGL bridge + main weigh screen                      14394-15333
-//   Remote live view: the screen out, taps back in       15334-16183
-//   SETUP & LOOP                                         16184-17469
+//   FORWARD DECLARATIONS                                   486-  791
+//   WEIGHT ROUNDING                                        792-  824
+//   GLOBAL OBJECTS                                         825- 1750
+//   CONFIGURATION VARIABLES                               1751- 2201
+//   OLED DISPLAY                                          2202- 2989
+//   CLOUD PARSING                                         2990- 3004
+//   WIFI SETUP                                            3005- 8195
+//   LITTLEFS                                              8196- 8495
+//   FIREBASE AUTHENTICATION                               8496-10178
+//   WEBSOCKET                                            10179-10205
+//   CLOUD WORKER TASK  (non-blocking Firestore on core 0) 10206-10344
+//   UNIFIED WS FRAME BUILDER                             10345-10469
+//   WEIGHT FILTER HELPERS                                10470-10484
+//   POST-SEND STATE RESET (shared by all send paths)     10485-10505
+//   SHARED WEIGHT PUSH HANDLER (used by /api/weight and /api/push-weight) 10506-10609
+//   WEB SERVER                                           10610-11638
+//   CLOUD COMMUNICATION                                  11639-11962
+//   WEIGH WORKFLOW  (IDLE → SCANNING → STABLE_WAIT → SENDING) 11963-12472
+//   mDNS                                                 12473-12510
+//   SCALE                                                12511-12681
+//   ES8311 codec beep (I2S slave mode, Wire I2C @ 0x18)  12682-12799
+//   RFID                                                 12800-13891
+//   OTA — Over-the-air firmware + filesystem update    13892-14571
+//   LVGL bridge + main weigh screen                      14572-15511
+//   Remote live view: the screen out, taps back in       15512-16361
+//   SETUP & LOOP                                         16362-17647
 //
 //   To regenerate:  bash scripts/update_toc.sh
 // --- TOC END -----------------------------------------------
@@ -503,6 +503,7 @@ static void rfidSelectReader(uint8_t which);
 static bool initPN532Reader(PN532Reader &reader, uint8_t ssPin, uint8_t rstPin, const char *label);
 static void normalizeRfidHwConfig();
 bool pushWeightToCloud(float w);
+static String linkedChipUidForSpool(const String& spoolId);
 bool hasAnyDetectedUid();
 bool hasTwoDifferentDetectedUids();
 bool processAutoTare(float weight);
@@ -1964,6 +1965,27 @@ static String gLastMaterial   = "--";
 static String gLastColor      = "--";
 
 static std::map<String, MetadataCache> gMetaCache;
+
+// The catalogue ids read off a TigerTag's pages this boot, for the scan event
+// a weighing sends (reportWeighingScan, §20). RAM only: the weighing follows
+// the read by seconds, and a chip whose pages did not read has none.
+struct ChipIds { uint32_t product; uint16_t brand; uint16_t material; };
+static std::map<String, ChipIds> gChipIds;
+
+// The scan event of the weighing in flight. prepareWeighingScan() fills it on
+// the loop thread, where the RFID caches it reads are written, when the send is
+// handed off; cloudWorkerTask copies it and only sends it.
+struct WeighingScan {
+    String   spool;      // the inventory doc the weight went to
+    String   chip;       // the chip on the platform (a linked maker chip's own UID)
+    String   protocol;   // "TigerTag", "TigerTag+" or "unknown"
+    uint32_t product;    // 0 = none
+    uint16_t brand;
+    uint16_t material;
+};
+static WeighingScan gPendingScan;
+static void prepareWeighingScan(const String& spoolId);
+static void reportWeighingScan(const WeighingScan& scan, float weightAvailable);
 
 
 // The product image and the user avatar used to be downloaded and decoded here.
@@ -10278,6 +10300,7 @@ static void cloudWorkerTask(void* /*param*/) {
         }
         if (gCloudSendPending) {
             Serial.printf("[CLOUD] send start w=%.1f uid=%s\n", gCloudSendWeight, lastUID.c_str());
+            const WeighingScan scan = gPendingScan;
             bool ok = false;
             for (int attempt = 0; attempt < SEND_MAX_ATTEMPTS && !ok; attempt++) {
                 if (attempt > 0) {
@@ -10287,10 +10310,13 @@ static void cloudWorkerTask(void* /*param*/) {
                 ok = pushWeightToCloud(gCloudSendWeight);
                 Serial.printf("[CLOUD] attempt %d result=%d\n", attempt + 1, ok);
             }
+            const float scanNet = gLastNetWeight;   // before gCloudSendDone lets the workflow move on
             gCloudSendOk      = ok;
             gCloudSendPending = false;
             gCloudSendDone    = true;
             Serial.printf("[CLOUD] send done ok=%d\n", ok);
+            // After the result is published, so nothing on screen waits on it.
+            if (ok) reportWeighingScan(scan, scanNet);
         }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
@@ -11756,6 +11782,147 @@ bool pushWeightToCloud(float w) {
     return updateScaleLastSpool(lastUID, lastUID2, w, weightAvailable);
 }
 
+// -- A weighing is a chip scan -------------------------------------------------
+// Every weighing counts in TigerTag's analytics (Xano @Events, contract v2 in
+// TigerTag-Manager docs/analytics.md), which is what a brand's dashboard reads:
+// one GET to analytics/tag carrying the event, JSON then base64, in the
+// X-TigerTag-Analytics header. cloudWorkerTask sends it once the weight is
+// written and the result is on screen. Fire-and-forget: never retried, never
+// waited on, a failure is one netLog line.
+//
+// Only the scale's own weighings: it runs from the weigh workflow's send, never
+// from a Firestore change, so a weight written elsewhere is not counted twice.
+// Place: no GPS, so Location is "0.0,0.0" and Xano locates the event by the
+// request's IP -- the scale's own connection, which is where it stands.
+static const char*    XANO_ANALYTICS_URL  = "https://api.tigertag.io/api:tigertag/analytics/tag";
+static const uint32_t SCAN_EVENT_DEDUP_MS = 60000;   // contract: one chip event per UID per 60 s
+
+static bool isRealProductId(uint32_t id) { return id != 0 && id != 0xFFFFFFFFu; }
+
+static String makeUuidV4() {
+    uint8_t b[16];
+    esp_fill_random(b, sizeof(b));
+    b[6] = (b[6] & 0x0F) | 0x40;
+    b[8] = (b[8] & 0x3F) | 0x80;
+    char s[37];
+    snprintf(s, sizeof(s), "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+             b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+    return String(s);
+}
+
+// Loop thread, at the hand-off to cloudWorkerTask: the RFID caches read here
+// are written by the same thread.
+static void prepareWeighingScan(const String& spoolId) {
+    WeighingScan s;
+    s.spool = spoolId;
+    s.product = 0; s.brand = 0; s.material = 0;
+    const String linkedChip = linkedChipUidForSpool(spoolId);
+    if (linkedChip.length()) {
+        // A maker's chip linked in Studio: no TigerTag pages to say what it is.
+        s.chip = linkedChip;
+        s.protocol = "unknown";
+    } else {
+        s.chip = spoolId;
+        auto it = gChipIds.find(spoolId);
+        if (it != gChipIds.end()) {
+            s.product  = isRealProductId(it->second.product) ? it->second.product : 0;
+            s.brand    = it->second.brand;
+            s.material = it->second.material;
+            // The scale checks no signature, so a TigerTag+ is never "Certified" here.
+            if (s.product)                    s.protocol = "TigerTag+";
+            else if (s.brand || s.material)   s.protocol = "TigerTag";
+            else                              s.protocol = "unknown";
+        } else {
+            // Pages not read this boot: the product id cached for this chip, if any.
+            auto m = gMetaCache.find(spoolId);
+            if (m != gMetaCache.end() && isRealProductId(m->second.productId)) {
+                s.product  = m->second.productId;
+                s.protocol = "TigerTag+";
+            } else {
+                s.protocol = "unknown";
+            }
+        }
+    }
+    gPendingScan = s;
+}
+
+static void reportWeighingScan(const WeighingScan& scan, float weightAvailable) {
+    if (scan.spool.length() == 0 || firebaseUid.length() == 0 || !WiFi.isConnected()) return;
+
+    // The same chip weighed again within a minute is the same look at it.
+    static String   lastChip;
+    static uint32_t lastMs = 0;
+    const uint32_t now = millis();
+    if (lastMs != 0 && scan.chip == lastChip && now - lastMs < SCAN_EVENT_DEDUP_MS) return;
+
+    static String session;                  // one per boot, never derived from the account
+    if (session.length() == 0) session = makeUuidV4();
+
+    DynamicJsonDocument ev(1024);
+    ev["V"]          = 2;
+    ev["Operation"]  = "read";
+    ev["EventId"]    = makeUuidV4();
+    ev["Session"]    = session;
+    ev["App"]        = "scale";
+    ev["Reader"]     = "scale";
+    ev["Device"]     = "TigerScale V3";
+    ev["Platform"]   = "esp32";
+    ev["AppVersion"] = TIGERSCALE_FW_VERSION;
+    ev["UserId"]     = firebaseUid;
+    ev["SpoolId"]    = scan.spool;
+    bool hexUid = scan.chip.length() >= 8 && scan.chip.length() <= 20 && (scan.chip.length() % 2) == 0;
+    for (size_t i = 0; hexUid && i < scan.chip.length(); i++) hexUid = isxdigit((unsigned char)scan.chip[i]);
+    if (hexUid) {
+        ev["UidHex"] = scan.chip;
+        if (scan.chip.length() <= 16) {       // Uid is the decimal, kept for older readers
+            char dec[24];
+            snprintf(dec, sizeof(dec), "%llu", (unsigned long long)strtoull(scan.chip.c_str(), nullptr, 16));
+            ev["Uid"] = dec;
+        }
+    }
+    ev["Protocol"] = scan.protocol;
+    if (scan.product)  ev["IdProduct"]  = scan.product;
+    if (scan.brand)    ev["IdBrand"]    = scan.brand;
+    if (scan.material) ev["IdMaterial"] = scan.material;
+    ev["Location"] = "0.0,0.0";
+    const time_t t = time(nullptr);
+    if (t > 1000000000L) ev["Timestamp"] = (uint32_t)t;
+    ev["WeightAvailable"] = (int)roundf(weightAvailable);
+
+    String json;
+    serializeJson(ev, json);
+    Serial.printf("[SCAN_EVENT] %s\n", json.c_str());
+
+    const size_t cap = ((json.length() + 2) / 3) * 4 + 1;
+    unsigned char* b64 = (unsigned char*)malloc(cap);
+    size_t b64Len = 0;
+    if (!b64 || mbedtls_base64_encode(b64, cap, &b64Len, (const unsigned char*)json.c_str(), json.length()) != 0) {
+        free(b64);
+        return;
+    }
+    const String header((const char*)b64);  // mbedtls NUL-terminates within cap
+    free(b64);
+
+    HTTPClient http;
+    http.setConnectTimeout(4000);
+    http.setTimeout(4000);
+    if (!http.begin(XANO_ANALYTICS_URL)) return;
+    http.addHeader("X-TigerTag-Analytics", header);
+    const int code = http.GET();
+    const bool ok = code >= 200 && code < 300;
+    const String resp = ok ? String() : http.getString();
+    http.end();
+
+    if (ok) {
+        lastChip = scan.chip;
+        lastMs   = now ? now : 1;
+        netLog("SCAN_EVENT OK uid=" + scan.chip + " " + scan.protocol);
+    } else {
+        netLog("SCAN_EVENT FAIL HTTP=" + String(code) + " " + resp.substring(0, 60));
+    }
+}
+
 #if ENABLE_LEGACY_API_BRIDGE
 bool fetchMetaFromApiByUid(const String& uid) {
     if (uid.length() == 0 || !wifiConnected || !WiFi.isConnected())
@@ -12196,6 +12363,7 @@ void handleWeighWorkflow(float w) {
             // which already reflects OLED_STATE_SENDING live and doesn't
             // block the non-blocking send flow this runs inside of.
             netLog("WF SENDING raw=" + String(w,1) + "g uid=" + lastUID + " uid2=" + lastUID2);
+            prepareWeighingScan(lastUID);
             if (!ENABLE_BACKGROUND_TASKS) {
                 bool ok = false;
                 for (int attempt = 0; attempt < SEND_MAX_ATTEMPTS && !ok; attempt++) {
@@ -12204,6 +12372,7 @@ void handleWeighWorkflow(float w) {
                 }
                 gCloudSendOk   = ok;
                 gCloudSendDone = true;
+                if (ok) reportWeighingScan(gPendingScan, gLastNetWeight);
             } else {
                 gCloudSendPending = true;   // hand off to cloudWorkerTask
             }
@@ -13497,6 +13666,14 @@ static bool isLinkedSpoolId(const String& uidHex) {
     return false;
 }
 
+// The maker chip a linked spool was reached through, or "" when spoolId is
+// not a linked spool. The scan event names the chip that was actually read.
+static String linkedChipUidForSpool(const String& spoolId) {
+    for (const auto& kv : gLinkedChipCache)
+        if (kv.second.spoolId.length() && kv.second.spoolId == spoolId) return kv.first;
+    return String();
+}
+
 static void readTigerTagMetadata(PN532Reader &reader, const String& uidHex) {
     // A linked spool's brand, material and colour live only in its inventory
     // doc, which Studio can change at any time: read it fresh, and fall back
@@ -13550,6 +13727,7 @@ static void readTigerTagMetadata(PN532Reader &reader, const String& uidHex) {
 
         gMetaCache[uidHex] = { gLastManufacturer, gLastMaterial, gLastColor, idProduct };
         saveMetaCacheToNVS(uidHex, gMetaCache[uidHex]);
+        gChipIds[uidHex] = { idProduct, idBrand16, idMaterial16 };
         netLog("[META] OK uid=" + uidHex + " mfr=" + gLastManufacturer + " mat=" + gLastMaterial);
 
     } else {

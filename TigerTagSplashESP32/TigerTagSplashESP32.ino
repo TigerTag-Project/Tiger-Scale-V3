@@ -42,7 +42,7 @@
 //   OTA — Over-the-air firmware + filesystem update    13714-14393
 //   LVGL bridge + main weigh screen                      14394-15333
 //   Remote live view: the screen out, taps back in       15334-16183
-//   SETUP & LOOP                                         16184-17469
+//   SETUP & LOOP                                         16184-17516
 //
 //   To regenerate:  bash scripts/update_toc.sh
 // --- TOC END -----------------------------------------------
@@ -16389,6 +16389,51 @@ void setup() {
     gBootComplete = true;
 }
 
+// Runs one reader poll without freezing the screen.
+//
+// A poll that finds no tag blocks for about 100 ms inside the PN532 library
+// (delay() between ready checks, then a serial read that waits out its
+// timeout), and the idle scale polls back to back, so the UI and the touch
+// panel were being serviced about seven times a second. The poll itself is
+// unchanged: it runs to completion on a helper task while loop() waits for it,
+// and the wait is spent pumping LVGL. Strictly one at a time, so nothing else
+// can reach the readers meanwhile. UART builds on the -3.5B only: the SPI and
+// I2C transports share a bus with something loop() also drives, and the -3.5
+// has not been tried.
+#if RFID_TRANSPORT_HSU && !TS_BOARD_NONB
+static SemaphoreHandle_t gRfidJobGo = nullptr, gRfidJobDone = nullptr;
+static std::function<void()> gRfidJob;
+static void rfidJobTask(void *) {
+    for (;;) {
+        xSemaphoreTake(gRfidJobGo, portMAX_DELAY);
+        gRfidJob();
+        xSemaphoreGive(gRfidJobDone);
+    }
+}
+#endif
+static void rfidRunPumpingUi(const std::function<void()> &job) {
+#if RFID_TRANSPORT_HSU && !TS_BOARD_NONB
+    static bool sTried = false, sReady = false;
+    if (!sTried) {
+        sTried = true;
+        gRfidJobGo   = xSemaphoreCreateBinary();
+        gRfidJobDone = xSemaphoreCreateBinary();
+        sReady = gRfidJobGo && gRfidJobDone &&
+                 xTaskCreatePinnedToCore(rfidJobTask, "rfidPoll", 6144, nullptr, 2, nullptr, 0) == pdPASS;
+        if (!sReady) Serial.println("[RFID] poll task not started - polling inline");
+    }
+    if (sReady) {
+        gRfidJob = job;
+        xSemaphoreGive(gRfidJobGo);
+        while (xSemaphoreTake(gRfidJobDone, pdMS_TO_TICKS(5)) != pdTRUE) {
+            if (lvglReady) lv_timer_handler();
+        }
+        return;
+    }
+#endif
+    job();
+}
+
 void loop() {
 #if LVGL_TEST_MODE
     // Isolated hardware smoke test: only pump the LVGL timer, skip all normal
@@ -16819,6 +16864,7 @@ void loop() {
             }
         } else {
 
+        rfidRunPumpingUi([&]() {
         if (canPollRight && canPollLeft) {
             // Round-robin, and the idle reader's carrier goes down for the
             // duration.
@@ -16853,6 +16899,7 @@ void loop() {
                 uid2Hex = pollRFIDReader(rfid2, uid2Hex, PN532_2_SS, PN532_2_RST, "LEFT", gRfid2TimeoutStreak);
             }
         }
+        });
 
         // A read is the proof the version query could not give. Promote here,
         // before anything else looks at the UID, so the very first successful

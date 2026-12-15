@@ -19,30 +19,30 @@
 //   OTA CONFIGURATION                                      453-  485
 //   FORWARD DECLARATIONS                                   486-  790
 //   WEIGHT ROUNDING                                        791-  823
-//   GLOBAL OBJECTS                                         824- 1749
-//   CONFIGURATION VARIABLES                               1750- 2179
-//   OLED DISPLAY                                          2180- 2967
-//   CLOUD PARSING                                         2968- 2982
-//   WIFI SETUP                                            2983- 8173
-//   LITTLEFS                                              8174- 8473
-//   FIREBASE AUTHENTICATION                               8474-10156
-//   WEBSOCKET                                            10157-10183
-//   CLOUD WORKER TASK  (non-blocking Firestore on core 0) 10184-10318
-//   UNIFIED WS FRAME BUILDER                             10319-10443
-//   WEIGHT FILTER HELPERS                                10444-10458
-//   POST-SEND STATE RESET (shared by all send paths)     10459-10479
-//   SHARED WEIGHT PUSH HANDLER (used by /api/weight and /api/push-weight) 10480-10583
-//   WEB SERVER                                           10584-11612
-//   CLOUD COMMUNICATION                                  11613-11795
-//   WEIGH WORKFLOW  (IDLE → SCANNING → STABLE_WAIT → SENDING) 11796-12303
-//   mDNS                                                 12304-12341
-//   SCALE                                                12342-12512
-//   ES8311 codec beep (I2S slave mode, Wire I2C @ 0x18)  12513-12630
-//   RFID                                                 12631-13713
-//   OTA — Over-the-air firmware + filesystem update    13714-14393
-//   LVGL bridge + main weigh screen                      14394-15333
-//   Remote live view: the screen out, taps back in       15334-16183
-//   SETUP & LOOP                                         16184-17469
+//   GLOBAL OBJECTS                                         824- 1780
+//   CONFIGURATION VARIABLES                               1781- 2210
+//   OLED DISPLAY                                          2211- 2998
+//   CLOUD PARSING                                         2999- 3013
+//   WIFI SETUP                                            3014- 8204
+//   LITTLEFS                                              8205- 8504
+//   FIREBASE AUTHENTICATION                               8505-10187
+//   WEBSOCKET                                            10188-10214
+//   CLOUD WORKER TASK  (non-blocking Firestore on core 0) 10215-10349
+//   UNIFIED WS FRAME BUILDER                             10350-10474
+//   WEIGHT FILTER HELPERS                                10475-10489
+//   POST-SEND STATE RESET (shared by all send paths)     10490-10510
+//   SHARED WEIGHT PUSH HANDLER (used by /api/weight and /api/push-weight) 10511-10614
+//   WEB SERVER                                           10615-11643
+//   CLOUD COMMUNICATION                                  11644-11826
+//   WEIGH WORKFLOW  (IDLE → SCANNING → STABLE_WAIT → SENDING) 11827-12334
+//   mDNS                                                 12335-12372
+//   SCALE                                                12373-12543
+//   ES8311 codec beep (I2S slave mode, Wire I2C @ 0x18)  12544-12661
+//   RFID                                                 12662-13744
+//   OTA — Over-the-air firmware + filesystem update    13745-14424
+//   LVGL bridge + main weigh screen                      14425-15419
+//   Remote live view: the screen out, taps back in       15420-16269
+//   SETUP & LOOP                                         16270-17555
 //
 //   To regenerate:  bash scripts/update_toc.sh
 // --- TOC END -----------------------------------------------
@@ -852,6 +852,9 @@ public:
     using Arduino_ST7796::Arduino_ST7796;
     bool begin(int32_t speed = GFX_NOT_DEFINED) override {
         _override_datamode = SPI_MODE0;
+        // 80 MHz instead of the library's 40: a full frame is 307 KB on one
+        // data line, so the clock is what bounds a page change.
+        if (speed == GFX_NOT_DEFINED) speed = 80000000;
         return Arduino_TFT::begin(speed);
     }
 };
@@ -962,6 +965,30 @@ static lv_obj_t *lvglBuildWifiWave(lv_obj_t *parent,
     return wrap;
 }
 
+// LVGL 8 invalidates on every setter call, even when the value is the one
+// already there. Anything refreshed periodically goes through these, so an idle
+// screen repaints nothing.
+static void lvSetText(lv_obj_t *label, const char *text) {
+    if (strcmp(lv_label_get_text(label), text) != 0) lv_label_set_text(label, text);
+}
+static void lvSetColor(lv_obj_t *obj, lv_style_prop_t prop, lv_color_t color) {
+    lv_style_value_t v;
+    if (lv_obj_get_local_style_prop(obj, prop, &v, 0) == LV_STYLE_RES_FOUND && v.color.full == color.full) return;
+    v.color = color;
+    lv_obj_set_local_style_prop(obj, prop, v, 0);
+}
+static void lvSetNum(lv_obj_t *obj, lv_style_prop_t prop, int32_t num) {
+    lv_style_value_t v;
+    if (lv_obj_get_local_style_prop(obj, prop, &v, 0) == LV_STYLE_RES_FOUND && v.num == num) return;
+    v.num = num;
+    lv_obj_set_local_style_prop(obj, prop, v, 0);
+}
+static void lvSetHidden(lv_obj_t *obj, bool hidden) {
+    if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN) == hidden) return;
+    if (hidden) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    else        lv_obj_clear_flag(obj, LV_OBJ_FLAG_HIDDEN);
+}
+
 // level 0..4; connected=false paints the whole glyph solid red, which is what
 // the status bar has always done for "no network" and is a different statement
 // from "dreadful network".
@@ -969,9 +996,9 @@ static void lvglSetWifiWaveLevel(lv_obj_t *dim, lv_obj_t *clip, lv_obj_t *lit,
                                  int level, bool connected) {
     if (!dim || !clip || !lit) return;
     if (!connected) {
-        lv_obj_set_style_text_color(dim, LVCOL_RED, 0);
-        lv_obj_set_style_text_opa(dim, LV_OPA_COVER, 0);
-        lv_obj_add_flag(clip, LV_OBJ_FLAG_HIDDEN);
+        lvSetColor(dim, LV_STYLE_TEXT_COLOR, LVCOL_RED);
+        lvSetNum(dim, LV_STYLE_TEXT_OPA, LV_OPA_COVER);
+        lvSetHidden(clip, true);
         return;
     }
     if (level < 0) level = 0;
@@ -982,22 +1009,26 @@ static void lvglSetWifiWaveLevel(lv_obj_t *dim, lv_obj_t *clip, lv_obj_t *lit,
         // arc stayed on the dimmed copy and the wave read as cut off at the top.
         // There is nothing to dim at full strength -- paint the single copy lit,
         // which is also exactly what the connected network's bubble does.
-        lv_obj_set_style_text_color(dim, LVCOL_GREEN, 0);
-        lv_obj_set_style_text_opa(dim, LV_OPA_COVER, 0);
-        lv_obj_add_flag(clip, LV_OBJ_FLAG_HIDDEN);
+        lvSetColor(dim, LV_STYLE_TEXT_COLOR, LVCOL_GREEN);
+        lvSetNum(dim, LV_STYLE_TEXT_OPA, LV_OPA_COVER);
+        lvSetHidden(clip, true);
         return;
     }
-    lv_obj_set_style_text_color(dim, LVCOL_GREEN, 0);
+    lvSetColor(dim, LV_STYLE_TEXT_COLOR, LVCOL_GREEN);
     // 30% is the iOS figure and it works on a black status bar; on the picker's
     // grey cards the unlit arcs vanished entirely. 50% reads on both.
-    lv_obj_set_style_text_opa(dim, LV_OPA_50, 0);
-    lv_obj_set_style_text_color(lit, LVCOL_GREEN, 0);
-    lv_obj_set_style_text_opa(lit, LV_OPA_COVER, 0);
+    lvSetNum(dim, LV_STYLE_TEXT_OPA, LV_OPA_50);
+    lvSetColor(lit, LV_STYLE_TEXT_COLOR, LVCOL_GREEN);
+    lvSetNum(lit, LV_STYLE_TEXT_OPA, LV_OPA_COVER);
     if (level == 0) {
-        lv_obj_add_flag(clip, LV_OBJ_FLAG_HIDDEN);
+        lvSetHidden(clip, true);
         return;
     }
-    lv_obj_clear_flag(clip, LV_OBJ_FLAG_HIDDEN);
+    lv_style_value_t h;
+    if (!lv_obj_has_flag(clip, LV_OBJ_FLAG_HIDDEN)
+        && lv_obj_get_local_style_prop(clip, LV_STYLE_HEIGHT, &h, 0) == LV_STYLE_RES_FOUND
+        && h.num == kWifiLevelClipH[level]) return;
+    lvSetHidden(clip, false);
     lv_obj_set_height(clip, kWifiLevelClipH[level]);
     // Re-align after the resize: the constructor's alignment is not re-run on a
     // size change, and the box must stay pinned to the bottom or the lit arcs
@@ -14421,12 +14452,59 @@ static lv_indev_drv_t     lvIndevDrv;
 // lvglReady is declared earlier (near the gfx/panel globals) so bootProgress()
 // can use it -- it's defined before this LVGL bridge section in file order.
 
+#if TS_BOARD_NONB && !RFID_DIAG_DISABLE_DISPLAY_STACK
+// -3.5 only: send the repainted rectangle instead of the whole canvas. A full
+// frame over this single-line SPI bus costs over 60 ms. The AXS15231B on the
+// -3.5B does not take partial windows reliably, so it keeps gfx->flush().
+// Arguments are in LVGL's landscape space; the canvas is stored panel-side up
+// (rotation 3), where (x, y) lives at (479 - x) * 320 + y.
+//
+// Nothing is sent while LVGL is still rendering. It paints an area in 40-row
+// bands; sending each band as it was drawn left the top of the screen on the
+// new frame and the bottom on the old one for the whole render, which reads as
+// the picture dragging. The bands are queued, re-joined into the areas they
+// were cut from, and sent back to back on the last flush of the refresh.
+struct LvPushRect { int16_t x, y, w, h; };
+static LvPushRect lvPushQueue[32];
+static uint8_t    lvPushCount = 0;
+
+static void lvglPushRect(int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (!gDisplayReady) return;
+    const int32_t px = y, py = 480 - x - w;   // panel-side rect: h wide, w tall
+    uint16_t *row = gfx->getFramebuffer() + py * 320 + px;
+    Arduino_TFT *tft = static_cast<Arduino_TFT *>(panel);
+    tft->startWrite();
+    tft->writeAddrWindow(px, py, h, w);
+    for (int32_t i = 0; i < w; i++, row += 320) bus->writePixels(row, h);
+    tft->endWrite();
+}
+#endif
+
 static void lvglFlushCb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_p) {
     int32_t w = area->x2 - area->x1 + 1;
     int32_t h = area->y2 - area->y1 + 1;
     gfx->draw16bitRGBBitmap(area->x1, area->y1, (uint16_t *)color_p, w, h);
+#if TS_BOARD_NONB && !RFID_DIAG_DISABLE_DISPLAY_STACK
+    {
+        LvPushRect *last = lvPushCount ? &lvPushQueue[lvPushCount - 1] : nullptr;
+        if (last && last->x == area->x1 && last->w == w && last->y + last->h == area->y1) {
+            last->h += h;                       // next band of the same area
+        } else if (lvPushCount < 32) {
+            lvPushQueue[lvPushCount++] = { (int16_t)area->x1, (int16_t)area->y1, (int16_t)w, (int16_t)h };
+        } else {                                // queue full: fall back to the whole frame
+            lvPushQueue[0] = { 0, 0, 480, 320 };
+            lvPushCount = 1;
+        }
+    }
+#endif
     if (lv_disp_flush_is_last(drv)) {
+#if TS_BOARD_NONB && !RFID_DIAG_DISABLE_DISPLAY_STACK
+        for (uint8_t i = 0; i < lvPushCount; i++)
+            lvglPushRect(lvPushQueue[i].x, lvPushQueue[i].y, lvPushQueue[i].w, lvPushQueue[i].h);
+        lvPushCount = 0;
+#else
         gfx->flush();
+#endif
         // The canvas is now a whole, settled screen. §LIVE watches this counter
         // and captures only when it moves, which is what keeps a remote viewer
         // from ever seeing a screen mid-repaint.
@@ -15078,13 +15156,12 @@ static void lvglUpdateMainScreen(float weight, const String& uid, OledState stat
     if (lvScreen == nullptr) return; // build failed (e.g. buffer alloc failure)
 
     // Static captions set once at build time don't otherwise track a
-    // language change made afterward in Settings -- re-set them every call
-    // (cheap: lv_label_set_text() is a no-op redraw-wise if the string is
-    // already identical).
-    lv_label_set_text(lvContainerLabel, t(I18N_CONTAINER));
-    lv_label_set_text(lvFilamentLabel, t(I18N_FILAMENT));
-    lv_label_set_text(lvTareCaption, t(I18N_TARE));
-    lv_label_set_text(lvSettingsCaption, t(I18N_SETTINGS));
+    // language change made afterward in Settings -- check them every call
+    // (lvSetText() only touches LVGL when the string differs).
+    lvSetText(lvContainerLabel, t(I18N_CONTAINER));
+    lvSetText(lvFilamentLabel, t(I18N_FILAMENT));
+    lvSetText(lvTareCaption, t(I18N_TARE));
+    lvSetText(lvSettingsCaption, t(I18N_SETTINGS));
 
     bool tagActive = (lastUIDLeft.length() > 0 || lastUIDRight.length() > 0)
                   || (wfPhase == WF_DONE && gLastManufacturer.length() > 0 && gLastManufacturer != "--");
@@ -15104,10 +15181,10 @@ static void lvglUpdateMainScreen(float weight, const String& uid, OledState stat
     // WF_DONE). A read UID alone used to flip it on mid-weighing — telling
     // the user to remove a spool the scale was still measuring.
     if (tagActive && wfPhase == WF_DONE && !sessionStatus) {
-        lv_obj_set_style_bg_opa(lvBadgeBox, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(lvBadgeBox, LVCOL_ORANGE, 0);
-        lv_obj_set_style_text_color(lvTopLeftLabel, LVCOL_TEXT, 0);
-        lv_label_set_text(lvTopLeftLabel, t(I18N_REMOVE_MATERIAL));
+        lvSetNum(lvBadgeBox, LV_STYLE_BG_OPA, LV_OPA_COVER);
+        lvSetColor(lvBadgeBox, LV_STYLE_BG_COLOR, LVCOL_ORANGE);
+        lvSetColor(lvTopLeftLabel, LV_STYLE_TEXT_COLOR, LVCOL_TEXT);
+        lvSetText(lvTopLeftLabel, t(I18N_REMOVE_MATERIAL));
     } else {
         spin = (state == OLED_STATE_WEIGHING || state == OLED_STATE_UID_DETECTED ||
                 state == OLED_STATE_SENDING  || state == OLED_STATE_NO_TAG);
@@ -15148,14 +15225,14 @@ static void lvglUpdateMainScreen(float weight, const String& uid, OledState stat
                 else                       { statusLbl = t(I18N_NO_ACCOUNT);      statusBg = LVCOL_RED;    }
                 statusFg = LVCOL_TEXT;
         }
-        lv_obj_set_style_bg_opa(lvBadgeBox, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(lvBadgeBox, statusBg, 0);
-        lv_obj_set_style_text_color(lvTopLeftLabel, statusFg, 0);
-        lv_label_set_text(lvTopLeftLabel, statusLbl);
+        lvSetNum(lvBadgeBox, LV_STYLE_BG_OPA, LV_OPA_COVER);
+        lvSetColor(lvBadgeBox, LV_STYLE_BG_COLOR, statusBg);
+        lvSetColor(lvTopLeftLabel, LV_STYLE_TEXT_COLOR, statusFg);
+        lvSetText(lvTopLeftLabel, statusLbl);
     }
     if (lvBadgeSpinner) {
-        if (spin) lv_obj_clear_flag(lvBadgeSpinner, LV_OBJ_FLAG_HIDDEN);
-        else      lv_obj_add_flag(lvBadgeSpinner, LV_OBJ_FLAG_HIDDEN);
+        if (spin) lvSetHidden(lvBadgeSpinner, false);
+        else      lvSetHidden(lvBadgeSpinner, true);
     }
 
     // ---- Pairing badge ----
@@ -15172,44 +15249,53 @@ static void lvglUpdateMainScreen(float weight, const String& uid, OledState stat
         bool fromCloud = !haveB && lastUIDTwin.length() > 0;
 
         if (!haveA) {
-            lv_obj_add_flag(lvPairBadge, LV_OBJ_FLAG_HIDDEN);
+            lvSetHidden(lvPairBadge, true);
         } else {
-            lv_obj_clear_flag(lvPairBadge, LV_OBJ_FLAG_HIDDEN);
+            lvSetHidden(lvPairBadge, false);
             lv_color_t glyph;
             if (haveB) {                       // both chips read by the readers
-                lv_obj_set_style_bg_opa(lvPairBadge, LV_OPA_COVER, 0);
-                lv_obj_set_style_bg_color(lvPairBadge, LVCOL_ACCENT, 0);
-                lv_obj_set_style_border_width(lvPairBadge, 0, 0);
+                lvSetNum(lvPairBadge, LV_STYLE_BG_OPA, LV_OPA_COVER);
+                lvSetColor(lvPairBadge, LV_STYLE_BG_COLOR, LVCOL_ACCENT);
+                lvSetNum(lvPairBadge, LV_STYLE_BORDER_WIDTH, 0);
                 glyph = LVCOL_TEXT;
             } else {                           // one chip; outline, colour says why
-                lv_obj_set_style_bg_opa(lvPairBadge, LV_OPA_TRANSP, 0);
-                lv_obj_set_style_border_width(lvPairBadge, 2, 0);
+                lvSetNum(lvPairBadge, LV_STYLE_BG_OPA, LV_OPA_TRANSP);
+                lvSetNum(lvPairBadge, LV_STYLE_BORDER_WIDTH, 2);
                 glyph = fromCloud ? LVCOL_ACCENT : LVCOL_FAINT;
-                lv_obj_set_style_border_color(lvPairBadge, glyph, 0);
+                lvSetColor(lvPairBadge, LV_STYLE_BORDER_COLOR, glyph);
             }
-            lv_obj_set_style_border_color(lvPairRingA, glyph, 0);
-            lv_obj_set_style_border_color(lvPairRingB, glyph, 0);
-            lv_obj_set_style_bg_color(lvPairBar, glyph, 0);
+            lvSetColor(lvPairRingA, LV_STYLE_BORDER_COLOR, glyph);
+            lvSetColor(lvPairRingB, LV_STYLE_BORDER_COLOR, glyph);
+            lvSetColor(lvPairBar, LV_STYLE_BG_COLOR, glyph);
         }
     }
 
     // ---- Account name ----
     String scaleName = (firebaseAuth && firebaseDisplayName.length()) ? firebaseDisplayName : "Tiger Scale";
-    lv_label_set_text(lvNameLabel, scaleName.c_str());
+    lvSetText(lvNameLabel, scaleName.c_str());
 
     // ---- Brand/material card ----
     if (tagActive) {
-        lv_obj_clear_flag(lvBrandCard, LV_OBJ_FLAG_HIDDEN);
+        lvSetHidden(lvBrandCard, false);
         uint32_t circleColor = 0x556070;
         int hi = gLastColor.indexOf('#');
         if (hi >= 0 && (int)gLastColor.length() >= hi + 7) {
             circleColor = (uint32_t)strtol(gLastColor.substring(hi + 1, hi + 7).c_str(), nullptr, 16);
         }
-        lv_obj_set_style_bg_color(lvBrandCircle, lv_color_hex(circleColor), 0);
-        lv_label_set_text(lvBrandLabel, gLastManufacturer.c_str());
-        lv_label_set_text(lvMaterialLabel, gLastMaterial.c_str());
+        lvSetColor(lvBrandCircle, LV_STYLE_BG_COLOR, lv_color_hex(circleColor));
+        // LONG_DOT rewrites the label's own buffer when it truncates, so these
+        // two compare against what was last set instead of what LVGL holds.
+        static String shownBrand = "\x01", shownMaterial = "\x01";   // never a real name
+        if (shownBrand != gLastManufacturer) {
+            shownBrand = gLastManufacturer;
+            lv_label_set_text(lvBrandLabel, shownBrand.c_str());
+        }
+        if (shownMaterial != gLastMaterial) {
+            shownMaterial = gLastMaterial;
+            lv_label_set_text(lvMaterialLabel, shownMaterial.c_str());
+        }
     } else {
-        lv_obj_add_flag(lvBrandCard, LV_OBJ_FLAG_HIDDEN);
+        lvSetHidden(lvBrandCard, true);
     }
 
     // Drop the tare confirmation once its moment has passed. Here rather than in
@@ -15219,18 +15305,18 @@ static void lvglUpdateMainScreen(float weight, const String& uid, OledState stat
 
     // ---- Weight ----
     int totalInt = roundWeight(weight);
-    lv_label_set_text_fmt(lvWeightLabel, "%d g", totalInt);
+    lvSetText(lvWeightLabel, (String(totalInt) + " g").c_str());
 
     // ---- Container | Filament ----
     float netWeight = (gLastContainer > 0 && weight > gLastContainer) ? weight - gLastContainer : 0.0f;
     String contStr = gLastContainer > 0 ? (String((int)gLastContainer) + " g") : "-- g";
     String filmStr = netWeight > 0      ? (String((int)roundWeight(netWeight)) + " g") : "-- g";
-    lv_label_set_text(lvContainerValue, contStr.c_str());
-    lv_label_set_text(lvFilamentValue, filmStr.c_str());
+    lvSetText(lvContainerValue, contStr.c_str());
+    lvSetText(lvFilamentValue, filmStr.c_str());
 
     // ---- Rack name + position (real data from Firebase, "--" placeholder like container/filament) ----
-    lv_label_set_text(lvRackNameLabel, gLastRackName.length() ? gLastRackName.c_str() : "--");
-    lv_label_set_text(lvPositionLabel, gLastRackPosition.length() ? gLastRackPosition.c_str() : "--");
+    lvSetText(lvRackNameLabel, gLastRackName.length() ? gLastRackName.c_str() : "--");
+    lvSetText(lvPositionLabel, gLastRackPosition.length() ? gLastRackPosition.c_str() : "--");
 
     // ---- Bottom bar: battery / wifi / cloud / volume ----
     {
@@ -15266,7 +15352,7 @@ static void lvglUpdateMainScreen(float weight, const String& uid, OledState stat
         if (batteryViewChanged) {
             shownPct = batPct; shownChg = batChg; shownHas = hasBattery;
             if (hasBattery) {
-                lv_obj_clear_flag(lvBatteryBody, LV_OBJ_FLAG_HIDDEN);
+                lvSetHidden(lvBatteryBody, false);
 
                 // batChg is the charger's own state machine, so the bolt goes out
                 // when the cell is full even though the cable is still in -- the
@@ -15289,8 +15375,8 @@ static void lvglUpdateMainScreen(float weight, const String& uid, OledState stat
                 int fillW = (BAT_FILL_MAX_W * (int)batPct) / 100;
                 if (fillW < 2) fillW = 2;
 
-                lv_obj_set_style_border_color(lvBatteryBody, LVCOL_TEXT, 0);
-                lv_obj_set_style_bg_color(lvBatteryFill, fillCol, 0);
+                lvSetColor(lvBatteryBody, LV_STYLE_BORDER_COLOR, LVCOL_TEXT);
+                lvSetColor(lvBatteryFill, LV_STYLE_BG_COLOR, fillCol);
                 lv_obj_set_size(lvBatteryFill, fillW, BAT_FILL_H);
 
                 // The number is always white. It used to flip dark once the fill
@@ -15304,16 +15390,16 @@ static void lvglUpdateMainScreen(float weight, const String& uid, OledState stat
                 // One colour for the numeral is only possible because no fill is
                 // white any more; white reads on green, on red, on accent and on
                 // the dark interior alike.
-                lv_obj_set_style_text_color(lvBatteryPctLabel, LVCOL_TEXT, 0);
-                lv_obj_set_style_text_color(lvBatteryPctBold, LVCOL_TEXT, 0);
+                lvSetColor(lvBatteryPctLabel, LV_STYLE_TEXT_COLOR, LVCOL_TEXT);
+                lvSetColor(lvBatteryPctBold, LV_STYLE_TEXT_COLOR, LVCOL_TEXT);
                 lv_label_set_text_fmt(lvBatteryPctLabel, "%u", batPct);
                 lv_label_set_text_fmt(lvBatteryPctBold, "%u", batPct);
 
-                if (charging) lv_obj_clear_flag(lvBatteryBolt, LV_OBJ_FLAG_HIDDEN);
-                else          lv_obj_add_flag(lvBatteryBolt, LV_OBJ_FLAG_HIDDEN);
+                if (charging) lvSetHidden(lvBatteryBolt, false);
+                else          lvSetHidden(lvBatteryBolt, true);
             } else {
-                lv_obj_add_flag(lvBatteryBody, LV_OBJ_FLAG_HIDDEN);
-                lv_obj_add_flag(lvBatteryBolt, LV_OBJ_FLAG_HIDDEN);
+                lvSetHidden(lvBatteryBody, true);
+                lvSetHidden(lvBatteryBolt, true);
             }
         }
     }
@@ -15324,9 +15410,9 @@ static void lvglUpdateMainScreen(float weight, const String& uid, OledState stat
         // claim "no account" through every boot's first seconds.
         lv_color_t cloudCol = firebaseAuth ? LVCOL_GREEN
                             : (firebaseRefreshToken.length() > 0 ? LVCOL_ACCENT : LVCOL_RED);
-        lv_obj_set_style_bg_color(lvCloudDome1, cloudCol, 0);
-        lv_obj_set_style_bg_color(lvCloudDome2, cloudCol, 0);
-        lv_obj_set_style_bg_color(lvCloudBase, cloudCol, 0);
+        lvSetColor(lvCloudDome1, LV_STYLE_BG_COLOR, cloudCol);
+        lvSetColor(lvCloudDome2, LV_STYLE_BG_COLOR, cloudCol);
+        lvSetColor(lvCloudBase, LV_STYLE_BG_COLOR, cloudCol);
     }
 }
 

@@ -40,9 +40,9 @@
 //   ES8311 codec beep (I2S slave mode, Wire I2C @ 0x18)  12513-12630
 //   RFID                                                 12631-13713
 //   OTA — Over-the-air firmware + filesystem update    13714-14393
-//   LVGL bridge + main weigh screen                      14394-15333
-//   Remote live view: the screen out, taps back in       15334-16183
-//   SETUP & LOOP                                         16184-17469
+//   LVGL bridge + main weigh screen                      14394-15384
+//   Remote live view: the screen out, taps back in       15385-16234
+//   SETUP & LOOP                                         16235-17569
 //
 //   To regenerate:  bash scripts/update_toc.sh
 // --- TOC END -----------------------------------------------
@@ -14421,12 +14421,60 @@ static lv_indev_drv_t     lvIndevDrv;
 // lvglReady is declared earlier (near the gfx/panel globals) so bootProgress()
 // can use it -- it's defined before this LVGL bridge section in file order.
 
+#if TS_PERF_LOG
+// Bench-only refresh timing (-DTS_PERF_LOG=1): average whole-refresh and
+// panel-send time on the serial console, every 2 s in which something drew.
+static uint32_t lvPerfRefrMs = 0, lvPerfSendUs = 0, lvPerfCopyUs = 0, lvPerfPx = 0, lvPerfN = 0, lvPerfAt = 0;
+static void lvglPerfMonitorCb(lv_disp_drv_t *, uint32_t timeMs, uint32_t px) {
+    lvPerfRefrMs += timeMs;
+    lvPerfPx += px;
+    lvPerfN++;
+    if (millis() - lvPerfAt < 2000) return;
+    Serial.printf("[PERF] refreshes=%u avg_refresh_ms=%.1f avg_copy_ms=%.1f avg_send_ms=%.1f avg_px=%u\n",
+                  (unsigned)lvPerfN, (float)lvPerfRefrMs / lvPerfN, lvPerfCopyUs / 1000.0f / lvPerfN,
+                  lvPerfSendUs / 1000.0f / lvPerfN, (unsigned)(lvPerfPx / lvPerfN));
+    lvPerfRefrMs = lvPerfSendUs = lvPerfCopyUs = lvPerfPx = lvPerfN = 0;
+    lvPerfAt = millis();
+}
+#endif
+
 static void lvglFlushCb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_p) {
     int32_t w = area->x2 - area->x1 + 1;
     int32_t h = area->y2 - area->y1 + 1;
-    gfx->draw16bitRGBBitmap(area->x1, area->y1, (uint16_t *)color_p, w, h);
+#if TS_PERF_LOG
+    const uint32_t copyT0 = micros();
+#endif
+#if !TS_BOARD_NONB
+    // -3.5B: into the canvas by hand, one landscape column at a time. The
+    // canvas is the panel's own 320x480 portrait frame, in PSRAM, so landscape
+    // (x, y) lives at fb[(479 - x) * 320 + y]: a column is h adjacent pixels
+    // there, while a landscape row is 480 pixels each 640 bytes apart. The
+    // library copies row by row, which misses the PSRAM cache on every pixel
+    // and cost 148 ms of a 243 ms full-screen refresh.
+    uint16_t *fb = gDisplayReady ? gfx->getFramebuffer() : nullptr;
+    if (fb && area->x1 >= 0 && area->y1 >= 0 && area->x2 < 480 && area->y2 < 320) {
+        const uint16_t *src = (const uint16_t *)color_p;
+        for (int32_t i = 0; i < w; i++) {
+            uint16_t *d = fb + (479 - (area->x1 + i)) * 320 + area->y1;
+            const uint16_t *sp = src + i;
+            for (int32_t j = 0; j < h; j++, sp += w) d[j] = *sp;
+        }
+    } else
+#endif
+    {
+        gfx->draw16bitRGBBitmap(area->x1, area->y1, (uint16_t *)color_p, w, h);
+    }
+#if TS_PERF_LOG
+    lvPerfCopyUs += micros() - copyT0;
+#endif
     if (lv_disp_flush_is_last(drv)) {
+#if TS_PERF_LOG
+        const uint32_t sendT0 = micros();
+#endif
         gfx->flush();
+#if TS_PERF_LOG
+        lvPerfSendUs += micros() - sendT0;
+#endif
         // The canvas is now a whole, settled screen. §LIVE watches this counter
         // and captures only when it moves, which is what keeps a remote viewer
         // from ever seeing a screen mid-repaint.
@@ -14479,6 +14527,9 @@ static void lvglInit() {
     lvDispDrv.ver_res  = 320;
     lvDispDrv.flush_cb = lvglFlushCb;
     lvDispDrv.draw_buf = &lvDrawBuf;
+#if TS_PERF_LOG
+    lvDispDrv.monitor_cb = lvglPerfMonitorCb;
+#endif
     lv_disp_t *lvDisp = lv_disp_drv_register(&lvDispDrv);
 
     // Hand the theme the fallback-carrying face. Most labels in this UI never
@@ -16286,7 +16337,11 @@ void setup() {
     lcdResetByTCA9554(Wire1);
 #endif
 
+#if TS_BOARD_NONB
     if (!gfx->begin()) {
+#else
+    if (!gfx->begin(40000000)) {    // the library default for the AXS15231B is 32 MHz
+#endif
         Serial.println("Display init failed — continuing without display");
     } else {
         gDisplayReady = true;
@@ -16389,6 +16444,13 @@ void setup() {
     gBootComplete = true;
 }
 
+#if TS_PERF_LOG
+static uint32_t gPerfUs[6] = {0}, gPerfT = 0;
+#define TS_PERF_MARK(i) do { const uint32_t n_ = micros(); gPerfUs[i] += n_ - gPerfT; gPerfT = n_; } while (0)
+#else
+#define TS_PERF_MARK(i)
+#endif
+
 void loop() {
 #if LVGL_TEST_MODE
     // Isolated hardware smoke test: only pump the LVGL timer, skip all normal
@@ -16399,7 +16461,39 @@ void loop() {
     delay(5);
     return;
 #endif
+#if TS_PERF_LOG
+    {
+        // Loop pacing: how long one pass takes, and how much of it is not LVGL.
+        static uint32_t sPrev = 0, sAt = 0, sN = 0, sMaxUs = 0, sMaxRestUs = 0, sSumUs = 0;
+        static uint32_t sLvEnd = 0;
+        const uint32_t now = micros();
+        if (sPrev) {
+            const uint32_t pass = now - sPrev, rest = now - sLvEnd;
+            sSumUs += pass; sN++;
+            if (pass > sMaxUs) sMaxUs = pass;
+            if (rest > sMaxRestUs) sMaxRestUs = rest;
+        }
+        sPrev = now;
+        if (millis() - sAt >= 2000 && sN) {
+            Serial.printf("[LOOP] passes=%u avg_ms=%.1f max_ms=%.1f max_non_lvgl_ms=%.1f\n",
+                          (unsigned)sN, sSumUs / 1000.0f / sN, sMaxUs / 1000.0f, sMaxRestUs / 1000.0f);
+            sAt = millis(); sN = sMaxUs = sMaxRestUs = sSumUs = 0;
+        }
+        if (lvglReady) lv_timer_handler();
+        sLvEnd = micros();
+        static uint32_t sAt2 = 0;
+        if (millis() - sAt2 >= 2000) {
+            sAt2 = millis();
+            Serial.printf("[LOOP] sum_ms pre=%.0f rfid=%.0f mid=%.0f weight=%.0f wf=%.0f ui=%.0f\n",
+                          gPerfUs[0] / 1000.0f, gPerfUs[1] / 1000.0f, gPerfUs[2] / 1000.0f,
+                          gPerfUs[3] / 1000.0f, gPerfUs[4] / 1000.0f, gPerfUs[5] / 1000.0f);
+            memset(gPerfUs, 0, sizeof(gPerfUs));
+        }
+        gPerfT = micros();
+    }
+#else
     if (lvglReady) lv_timer_handler();
+#endif
     if (gFirstRunPending) {
         // Factory-fresh device (web-installer flash): walk the owner through
         // language → WiFi → account before anything else, iPhone-style.
@@ -16710,6 +16804,7 @@ void loop() {
                           (int)wfPhase);
     }
 
+    TS_PERF_MARK(0);
     if (rfidPollingAllowed && millis() >= gNextRfidPollMs) {
         // Halved vs. single-reader polling when both are present, since the
         // round-robin split below (gRfidPollRightNext) now checks only one
@@ -17094,6 +17189,7 @@ void loop() {
     // -- RFID hardware test mode ----------------------------------------------
     // When active, poll both readers simultaneously and store raw UIDs for the
     // web UI.  Bypasses the normal flow guards; accepts any UID length.
+    TS_PERF_MARK(1);
     if (rfidTestActive) {
         if (!rfidAntennasOn) rfidAntennaSetAll(true);
         bool doLeft  = gRfid2Present && ((hwRfidCount >= 2) || (hwRfidSide == 0));
@@ -17148,8 +17244,10 @@ void loop() {
     bool isolateSingleRfidRead = false;
 
     float weight = currentWeight;
+    TS_PERF_MARK(2);
     if (!isolateSingleRfidRead) {
         weight = readWeight();
+        TS_PERF_MARK(3);
     } else {
         static uint32_t lastRfidOnlyDiagMs = 0;
         if (millis() - lastRfidOnlyDiagMs >= 3000) {
@@ -17322,6 +17420,7 @@ void loop() {
     // the post-workflow state (cleared UIDs, reset phase, etc.)
     if (!autoTarePending && !isolateSingleRfidRead) handleWeighWorkflow(weight);
 
+    TS_PERF_MARK(4);
     if (millis() - lastUpdate > WS_UPDATE_INTERVAL_MS) {
         uint32_t now = millis();
 
@@ -17465,5 +17564,6 @@ void loop() {
         lastUpdate = millis();
     }
 
+    TS_PERF_MARK(5);
     delay(10);
 }

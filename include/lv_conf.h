@@ -178,7 +178,11 @@
 /*-------------
  * Others
  *-----------*/
-#define LV_USE_PERF_MONITOR 0
+/* Bench-only: -DTS_PERF_LOG=1 shows LVGL's FPS/CPU box and logs refresh timing. */
+#ifndef TS_PERF_LOG
+#define TS_PERF_LOG 0
+#endif
+#define LV_USE_PERF_MONITOR TS_PERF_LOG
 #define LV_USE_MEM_MONITOR 0
 #define LV_USE_REFR_DEBUG 0
 

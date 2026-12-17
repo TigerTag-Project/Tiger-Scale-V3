@@ -17,32 +17,32 @@
 //   ---------------------------------------------------- -----------
 //   HARDWARE CONFIGURATION                                 259-  452
 //   OTA CONFIGURATION                                      453-  485
-//   FORWARD DECLARATIONS                                   486-  790
-//   WEIGHT ROUNDING                                        791-  823
-//   GLOBAL OBJECTS                                         824- 1749
-//   CONFIGURATION VARIABLES                               1750- 2179
-//   OLED DISPLAY                                          2180- 2967
-//   CLOUD PARSING                                         2968- 2982
-//   WIFI SETUP                                            2983- 8173
-//   LITTLEFS                                              8174- 8473
-//   FIREBASE AUTHENTICATION                               8474-10156
-//   WEBSOCKET                                            10157-10183
-//   CLOUD WORKER TASK  (non-blocking Firestore on core 0) 10184-10318
-//   UNIFIED WS FRAME BUILDER                             10319-10443
-//   WEIGHT FILTER HELPERS                                10444-10458
-//   POST-SEND STATE RESET (shared by all send paths)     10459-10479
-//   SHARED WEIGHT PUSH HANDLER (used by /api/weight and /api/push-weight) 10480-10583
-//   WEB SERVER                                           10584-11612
-//   CLOUD COMMUNICATION                                  11613-11795
-//   WEIGH WORKFLOW  (IDLE → SCANNING → STABLE_WAIT → SENDING) 11796-12303
-//   mDNS                                                 12304-12341
-//   SCALE                                                12342-12512
-//   ES8311 codec beep (I2S slave mode, Wire I2C @ 0x18)  12513-12630
-//   RFID                                                 12631-13713
-//   OTA — Over-the-air firmware + filesystem update    13714-14393
-//   LVGL bridge + main weigh screen                      14394-15333
-//   Remote live view: the screen out, taps back in       15334-16183
-//   SETUP & LOOP                                         16184-17469
+//   FORWARD DECLARATIONS                                   486-  834
+//   WEIGHT ROUNDING                                        835-  867
+//   GLOBAL OBJECTS                                         868- 1793
+//   CONFIGURATION VARIABLES                               1794- 2223
+//   OLED DISPLAY                                          2224- 3011
+//   CLOUD PARSING                                         3012- 3026
+//   WIFI SETUP                                            3027- 8364
+//   LITTLEFS                                              8365- 8664
+//   FIREBASE AUTHENTICATION                               8665-10347
+//   WEBSOCKET                                            10348-10374
+//   CLOUD WORKER TASK  (non-blocking Firestore on core 0) 10375-10509
+//   UNIFIED WS FRAME BUILDER                             10510-10634
+//   WEIGHT FILTER HELPERS                                10635-10649
+//   POST-SEND STATE RESET (shared by all send paths)     10650-10670
+//   SHARED WEIGHT PUSH HANDLER (used by /api/weight and /api/push-weight) 10671-10774
+//   WEB SERVER                                           10775-11803
+//   CLOUD COMMUNICATION                                  11804-11986
+//   WEIGH WORKFLOW  (IDLE → SCANNING → STABLE_WAIT → SENDING) 11987-12494
+//   mDNS                                                 12495-12532
+//   SCALE                                                12533-12703
+//   ES8311 codec beep (I2S slave mode, Wire I2C @ 0x18)  12704-12821
+//   RFID                                                 12822-13904
+//   OTA — Over-the-air firmware + filesystem update    13905-14584
+//   LVGL bridge + main weigh screen                      14585-15524
+//   Remote live view: the screen out, taps back in       15525-16374
+//   SETUP & LOOP                                         16375-17661
 //
 //   To regenerate:  bash scripts/update_toc.sh
 // --- TOC END -----------------------------------------------
@@ -586,9 +586,8 @@ static uint8_t axpRead(uint8_t reg) {
     return Wire1.available() ? Wire1.read() : 0xFF;
 }
 
-// AXP2101: write one register via Wire1. Nothing in this firmware wrote to the
-// PMIC before the power-off row existed -- every other use of this chip is a
-// read -- so this is the only write path and it stays that way deliberately.
+// AXP2101: write one register via Wire1. Two callers only, the power-off row
+// and the charge current below -- every other use of this chip is a read.
 static bool axpWrite(uint8_t reg, uint8_t val) {
     Wire1.beginTransmission(AXP2101_ADDR);
     Wire1.write(reg);
@@ -616,6 +615,46 @@ static bool axpPowerOff() {
     if (cfg == 0xFF) return false;   // read failed -- refuse rather than guess
     return axpWrite(0x10, (uint8_t)(cfg | 0x01));
 }
+// Charge current follows the cell the owner says is fitted (Settings > Battery):
+// the battery is an optional part everyone buys on their own, and the PMIC has no
+// way to know its capacity. About 0.5C, capped at 1000 mA -- the highest value
+// measured here: on a -3.5B the AXP2101 die settles at 57 C charging at 200 mA,
+// 73 C at 500, 80 C at 700 and 85 C at 1000; a -3.5 sits at 70 C at 1000. It
+// throttles itself at 100 C.
+// Entry 0 is "not told": 200 mA, what the PMIC ships with on every bench unit and
+// safe for any cell this scale can hold. `minutes` is a computed full charge, shown as
+// an estimate. Currents: multiples of 100 from 200 to 1000 (REG 0x62 encoding).
+struct BatteryOption { uint16_t mAh; uint16_t mA; uint16_t minutes; };
+static const BatteryOption kBatteryOptions[] = {
+    {    0,  200,   0 },
+    {  500,  200, 180 },
+    { 1000,  500, 150 },
+    { 1500,  700, 165 },
+    { 2000, 1000, 150 },
+    { 3000, 1000, 225 },   // and anything larger
+};
+static const int kBatteryOptionCount = sizeof(kBatteryOptions) / sizeof(kBatteryOptions[0]);
+static uint8_t gBatteryOption = 0;       // index above; NVS stores the mAh, not the index
+static bool    gChargeApplied = false;   // cleared to make pollBatteryState() write it again
+
+static void batteryOptionFromMah(uint16_t mAh) {
+    gBatteryOption = 0;                  // an unknown stored value falls back to the safe one
+    for (int i = 0; i < kBatteryOptionCount; i++)
+        if (kBatteryOptions[i].mAh == mAh) gBatteryOption = (uint8_t)i;
+}
+
+static bool axpApplyChargeCurrent() {
+    const uint16_t mA = kBatteryOptions[gBatteryOption].mA;
+    const uint8_t was = axpRead(0x62);
+    if (was == 0xFF) return false;   // read failed -- refuse rather than guess
+    const uint8_t want = (uint8_t)((was & 0xE0) | (8 + (mA - 200) / 100));
+    if (was != want && !axpWrite(0x62, want)) return false;
+    const uint8_t now = axpRead(0x62);
+    Serial.printf("[PMIC] charge current reg62 0x%02X -> 0x%02X (%d mA), input limit reg16=0x%02X\n",
+                  was, now, (int)mA, axpRead(0x16));
+    return now == want;
+}
+
 // The battery answer, in one place. It used to live as static locals inside
 // lvglUpdateMainScreen(), which only runs while the main weigh screen is on
 // screen -- so telemetry froze the moment anyone opened Settings. Polled from
@@ -652,6 +691,11 @@ static void pollBatteryState() {
             gBattery.vbus    = vbus;
             gBattery.present = present;
             gBattery.known   = true;
+            // On boot, on every plug-in and when the owner picks another cell:
+            // the register falls back to the factory value whenever the PMIC
+            // itself loses power.
+            if (!vbus) gChargeApplied = false;
+            else if (!gChargeApplied) gChargeApplied = axpApplyChargeCurrent();
 
             // Hysteresis, and asymmetric on purpose. Near a full cell the
             // charger genuinely alternates between constant-voltage and
@@ -4959,6 +5003,143 @@ static void runLanguageSettings(bool firstBoot) {
     { int16_t dx, dy; uint32_t t0 = millis(); while (tsRead(dx, dy) && millis()-t0 < 1000) delay(20); }
 }
 
+// Settings > Battery: which cell is fitted, hence how fast it may be charged.
+// Same list shape as the language picker.
+static void runBatterySettings() {
+    enum { BA_NONE = -1, BA_BACK = -2 };
+    static int sPick;   // BA_NONE, BA_BACK, or an index in kBatteryOptions
+
+    auto cardCb = [](lv_event_t *e) {
+        sPick = (int)(intptr_t)lv_obj_get_user_data((lv_obj_t *)lv_event_get_target(e));
+    };
+    auto backCb = [](lv_event_t *e) { sPick = BA_BACK; };
+
+    lv_obj_t *prevScr = nullptr;
+    lv_coord_t savedScrollY = 0;
+    bool firstBuild = true;
+    for (;;) {
+        sPick = BA_NONE;
+        const Language builtLang = gLanguage;
+
+        lv_obj_t *scr = lv_obj_create(nullptr);
+        lv_obj_set_style_bg_color(scr, LVCOL_BG, 0);
+        lv_obj_set_style_border_width(scr, 0, 0);
+        lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+        lvglAddHeader(scr, t(I18N_BATTERY), backCb, nullptr, 0);
+
+        const int ROW_H = 56;
+        lv_obj_t *list = lv_obj_create(scr);
+        lv_obj_remove_style_all(list);
+        lv_obj_set_size(list, 428, 320 - 49);
+        lv_obj_set_pos(list, 0, 49);
+        lv_obj_set_style_pad_top(list, 8, 0);
+        lv_obj_set_style_pad_bottom(list, 8, 0);
+        lv_obj_set_style_pad_left(list, 10, 0);
+        lv_obj_set_style_pad_right(list, 6, 0);
+        lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(list, 6, 0);
+        lv_obj_set_scroll_dir(list, LV_DIR_VER);
+        lvglStyleScrollbar(list);
+        lvglAddScrollRail(scr, list, 57, 312, 2 * (ROW_H + 6));
+
+        lv_obj_t *hint = lv_label_create(list);
+        lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(hint, LV_PCT(100));
+        lv_label_set_text(hint, t(I18N_BATTERY_HINT));
+        lv_obj_set_style_text_color(hint, LVCOL_MUTED, 0);
+        lv_obj_set_style_text_font(hint, &gFont14, 0);
+        lv_obj_set_style_pad_hor(hint, 6, 0);
+
+        for (int i = 0; i < kBatteryOptionCount; i++) {
+            const BatteryOption &o = kBatteryOptions[i];
+            const bool sel = (i == gBatteryOption);
+            lv_obj_t *card = lv_btn_create(list);
+            lv_obj_set_size(card, LV_PCT(100), ROW_H);
+            lv_obj_set_style_bg_color(card, LVCOL_CARD, 0);
+            lv_obj_set_style_border_color(card, sel ? LVCOL_ACCENT : LVCOL_BORDER, 0);
+            lv_obj_set_style_border_width(card, sel ? 2 : 1, 0);
+            lv_obj_set_style_radius(card, 10, 0);
+            lv_obj_set_style_shadow_width(card, 0, 0);
+            lv_obj_set_style_pad_all(card, 0, 0);
+            lv_obj_set_user_data(card, (void *)(intptr_t)i);
+            lv_obj_add_event_cb(card, cardCb, LV_EVENT_CLICKED, nullptr);
+
+            char buf[40];
+            lv_obj_t *name = lv_label_create(card);
+            if (o.mAh == 0) snprintf(buf, sizeof(buf), "%s", t(I18N_BATTERY_UNKNOWN));
+            else snprintf(buf, sizeof(buf), "%u mAh%s", (unsigned)o.mAh,
+                          i == kBatteryOptionCount - 1 ? " +" : "");
+            lv_label_set_text(name, buf);
+            lv_obj_set_style_text_color(name, sel ? LVCOL_TEXT : LVCOL_MUTED, 0);
+            lv_obj_set_style_text_font(name, &gFont16, 0);
+            lv_obj_align(name, LV_ALIGN_LEFT_MID, 16, 0);
+
+            lv_obj_t *val = lv_label_create(card);
+            if (o.minutes == 0) snprintf(buf, sizeof(buf), "%u mA", (unsigned)o.mA);
+            else snprintf(buf, sizeof(buf), "%u mA  ~%u:%02u %s", (unsigned)o.mA,
+                          (unsigned)(o.minutes / 60), (unsigned)(o.minutes % 60), t(I18N_UNIT_HOUR));
+            lv_label_set_text(val, buf);
+            lv_obj_set_style_text_color(val, LVCOL_MUTED, 0);
+            lv_obj_set_style_text_font(val, &gFont16, 0);
+            lv_obj_align(val, LV_ALIGN_RIGHT_MID, -46, 0);
+
+            if (sel) {
+                lv_obj_t *mark = lv_label_create(card);
+                lv_label_set_text(mark, LV_SYMBOL_OK);
+                lv_obj_set_style_text_color(mark, LVCOL_ACCENT, 0);
+                lv_obj_set_style_text_font(mark, &lv_font_montserrat_20, 0);
+                lv_obj_align(mark, LV_ALIGN_RIGHT_MID, -16, 0);
+            }
+        }
+
+        if (savedScrollY > 0) {
+            lv_obj_update_layout(list);
+            lv_obj_scroll_to_y(list, savedScrollY, LV_ANIM_OFF);
+        }
+        lvglRailRefresh(list);
+        lv_scr_load(scr);
+        if (prevScr) { lv_obj_del(prevScr); prevScr = nullptr; }
+
+        // The Settings row that opens this sits exactly where "1000 mAh" lands,
+        // so a bouncing or doubled tap changed the cell on the way in. Draw the
+        // screen, then take no touch until the glass has been clear for 400 ms.
+        // LVGL is not pumped meanwhile, so it never sees those presses.
+        if (firstBuild) {
+            firstBuild = false;
+            lv_refr_now(nullptr);
+            int16_t dx, dy; uint32_t t0 = millis(), clearSince = t0;
+            while (millis() - clearSince < 400 && millis() - t0 < 3000) {
+                if (tsRead(dx, dy)) clearSince = millis();
+                delay(20);
+            }
+        }
+
+        // loop() does not run while this screen is up, so the poll that writes
+        // the new current happens here. A language synced from the account
+        // rebuilds the list in that language, as Settings does.
+        while (sPick == BA_NONE && gLanguage == builtLang) {
+            lv_timer_handler(); delay(5);
+            pollBatteryState();
+        }
+        savedScrollY = lv_obj_get_scroll_y(list);
+
+        if (sPick >= 0 && sPick != gBatteryOption) {
+            gBatteryOption = (uint8_t)sPick;
+            gChargeApplied = false;
+            prefs.begin("config", false);
+            prefs.putUShort("battMah", kBatteryOptions[gBatteryOption].mAh);
+            prefs.end();
+        }
+
+        prevScr = scr;
+        if (sPick == BA_BACK) break;
+    }
+
+    lv_scr_load(lvScreen);
+    lv_obj_del(prevScr);
+    { int16_t dx, dy; uint32_t t0 = millis(); while (tsRead(dx, dy) && millis()-t0 < 1000) delay(20); }
+}
+
 static void drawCalibrateIcon(int16_t cx, int16_t cy, int16_t r, uint16_t color, uint16_t bg) {
     const int8_t PW = 5;   // pill half-width  (pill = PW*2 wide)
     const int8_t PH = 13;  // pill half-length (pill spans PH px each side of circle edge)
@@ -7519,7 +7700,7 @@ static void runOtaMenu() {
 // LVGL screen. Sub-screens (calibration wizard, hardware test, wifi setup,
 // etc.) are untouched raw-gfx and still called exactly as before.
 static void runSettingsMenu() {
-    enum SettingsAction { SA_NONE, SA_WIFI, SA_FIREBASE, SA_VOLUME, SA_SCREEN, SA_CALIBRATE, SA_LANGUAGE, SA_HARDWARE, SA_LAN, SA_UPDATE, SA_REBOOT, SA_POWEROFF, SA_FACTORY, SA_BACK };
+    enum SettingsAction { SA_NONE, SA_WIFI, SA_FIREBASE, SA_VOLUME, SA_SCREEN, SA_CALIBRATE, SA_LANGUAGE, SA_HARDWARE, SA_BATTERY, SA_LAN, SA_UPDATE, SA_REBOOT, SA_POWEROFF, SA_FACTORY, SA_BACK };
     static SettingsAction sAction;
     lv_obj_t *prevScr = nullptr;
     lv_coord_t savedScrollY = 0;   // survives sub-screen round-trips, not menu exits
@@ -7794,6 +7975,15 @@ static void runSettingsMenu() {
 
         makeRow(CI_CHIP, nullptr, LVCOL_TEXT, "RFID", String(""), SA_HARDWARE);
 
+        // Only on a scale that has a cell, for the reason given at the power-off
+        // row below.
+        if (gBattery.known && gBattery.present) {
+            const uint16_t mAh = kBatteryOptions[gBatteryOption].mAh;
+            makeRow(CI_GLYPH, LV_SYMBOL_BATTERY_3, LVCOL_TEXT, t(I18N_BATTERY),
+                    mAh ? String(mAh) + " mAh" + (gBatteryOption == kBatteryOptionCount - 1 ? " +" : "")
+                        : String(t(I18N_BATTERY_UNKNOWN)), SA_BATTERY);
+        }
+
         // When the background check has already spotted a newer release,
         // this row says so from the list itself: orange refresh icon, and
         // the value spells the move ("3.3.0 > 3.3.1") instead of just the
@@ -8014,6 +8204,7 @@ static void runSettingsMenu() {
                 break;
             case SA_LANGUAGE:   runLanguageSettings();   break;
             case SA_HARDWARE:   runHardwareTest();       break;
+            case SA_BATTERY:    runBatterySettings();    break;
             case SA_LAN:        runLanSettings();        break;
             case SA_UPDATE:     runOtaMenu();            break;
             case SA_REBOOT:
@@ -16233,6 +16424,7 @@ void setup() {
     gLanguage            = (Language)prefs.getUChar("language", LANG_EN);
     gVolume              = prefs.getUChar("volume",     50);
     gBrightness          = prefs.getUChar("brightness", 100);
+    batteryOptionFromMah(prefs.getUShort("battMah", 0));
     gMute                = prefs.getBool ("mute",       false);
     gSoundTheme          = prefs.getUChar("soundTheme", 0);
     servoEnabled         = prefs.getBool("servoEnabled",   false);

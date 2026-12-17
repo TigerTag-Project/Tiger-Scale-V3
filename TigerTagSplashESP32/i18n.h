@@ -152,6 +152,9 @@ enum LangKey : uint8_t {
     I18N_RFID_AUTO,
     I18N_RFID_AUTO_HINT,
     I18N_RFID_AUTO_BEST,
+    I18N_BATTERY,
+    I18N_BATTERY_UNKNOWN,
+    I18N_BATTERY_HINT,
     I18N_COUNT,
 };
 
@@ -282,6 +285,9 @@ static const char* const kStrings[NUM_LANGS][I18N_COUNT] = {
           /* RFID_AUTO       */ "Auto",
           /* RFID_AUTO_HINT  */ "Both readers must be on, with a tagged spool in place.",
           /* RFID_AUTO_BEST  */ "Best level",
+          /* BATTERY         */ "Battery",
+          /* BATTERY_UNKNOWN */ "Not sure",
+          /* BATTERY_HINT    */ "Pick the capacity printed on the battery. If in doubt, pick the lowest.",
     },
     // PT (Brazilian Portuguese — Studio's "pt")
     {
@@ -406,6 +412,9 @@ static const char* const kStrings[NUM_LANGS][I18N_COUNT] = {
           /* RFID_AUTO       */ "Auto",
           /* RFID_AUTO_HINT  */ "Os dois leitores devem estar ativos, com uma bobina etiquetada no lugar.",
           /* RFID_AUTO_BEST  */ "Melhor nível",
+          /* BATTERY         */ "Bateria",
+          /* BATTERY_UNKNOWN */ "Não sei",
+          /* BATTERY_HINT    */ "Escolha a capacidade escrita na bateria. Na dúvida, escolha a menor.",
     },
     // FR
     {
@@ -530,6 +539,9 @@ static const char* const kStrings[NUM_LANGS][I18N_COUNT] = {
           /* RFID_AUTO       */ "Auto",
           /* RFID_AUTO_HINT  */ "Les deux lecteurs doivent être actifs, avec une bobine étiquetée en place.",
           /* RFID_AUTO_BEST  */ "Meilleur niveau",
+          /* BATTERY         */ "Batterie",
+          /* BATTERY_UNKNOWN */ "Je ne sais pas",
+          /* BATTERY_HINT    */ "Choisissez la capacité inscrite sur la batterie. En cas de doute, prenez la plus faible.",
     },
     // ES
     {
@@ -654,6 +666,9 @@ static const char* const kStrings[NUM_LANGS][I18N_COUNT] = {
           /* RFID_AUTO       */ "Auto",
           /* RFID_AUTO_HINT  */ "Ambos lectores deben estar activos, con una bobina etiquetada colocada.",
           /* RFID_AUTO_BEST  */ "Mejor nivel",
+          /* BATTERY         */ "Batería",
+          /* BATTERY_UNKNOWN */ "No lo sé",
+          /* BATTERY_HINT    */ "Elige la capacidad indicada en la batería. En caso de duda, elige la menor.",
     },
     // DE
     {
@@ -778,6 +793,9 @@ static const char* const kStrings[NUM_LANGS][I18N_COUNT] = {
           /* RFID_AUTO       */ "Auto",
           /* RFID_AUTO_HINT  */ "Beide Leser müssen aktiv sein, mit einer getaggten Spule auf der Waage.",
           /* RFID_AUTO_BEST  */ "Bestes Niveau",
+          /* BATTERY         */ "Akku",
+          /* BATTERY_UNKNOWN */ "Weiß nicht",
+          /* BATTERY_HINT    */ "Wähle die auf dem Akku angegebene Kapazität. Im Zweifel die kleinste.",
     },
     // ZH (Han characters, not pinyin)
     // The glyphs come from a generated subset font — scripts/make-cjk-font.sh —
@@ -908,6 +926,9 @@ static const char* const kStrings[NUM_LANGS][I18N_COUNT] = {
         /* RFID_AUTO       */ "自动",
         /* RFID_AUTO_HINT  */ "两个读卡器都需启用，并放上带标签的料盘。",
         /* RFID_AUTO_BEST  */ "最佳等级",
+        /* BATTERY         */ "电池",
+        /* BATTERY_UNKNOWN */ "不确定",
+        /* BATTERY_HINT    */ "请选择电池上标注的容量。不确定时，请选择最小的。",
     },
     // IT
     {
@@ -1032,6 +1053,9 @@ static const char* const kStrings[NUM_LANGS][I18N_COUNT] = {
           /* RFID_AUTO       */ "Auto",
           /* RFID_AUTO_HINT  */ "Entrambi i lettori devono essere attivi, con una bobina etichettata.",
           /* RFID_AUTO_BEST  */ "Livello migliore",
+          /* BATTERY         */ "Batteria",
+          /* BATTERY_UNKNOWN */ "Non lo so",
+          /* BATTERY_HINT    */ "Scegli la capacità indicata sulla batteria. Nel dubbio, scegli la più bassa.",
     },
     // PL
     {
@@ -1156,6 +1180,9 @@ static const char* const kStrings[NUM_LANGS][I18N_COUNT] = {
           /* RFID_AUTO       */ "Auto",
           /* RFID_AUTO_HINT  */ "Oba czytniki muszą być aktywne, ze szpulą z tagiem na wadze.",
           /* RFID_AUTO_BEST  */ "Najlepszy poziom",
+          /* BATTERY         */ "Bateria",
+          /* BATTERY_UNKNOWN */ "Nie wiem",
+          /* BATTERY_HINT    */ "Wybierz pojemność podaną na baterii. W razie wątpliwości wybierz najniższą.",
     },
     // PT-PT (European Portuguese — Studio's "pt-pt")
     {
@@ -1280,6 +1307,9 @@ static const char* const kStrings[NUM_LANGS][I18N_COUNT] = {
         /* RFID_AUTO       */ "Auto",
         /* RFID_AUTO_HINT  */ "Os dois leitores têm de estar ativos, com uma bobine etiquetada.",
         /* RFID_AUTO_BEST  */ "Melhor nível",
+        /* BATTERY         */ "Bateria",
+        /* BATTERY_UNKNOWN */ "Não sei",
+        /* BATTERY_HINT    */ "Escolha a capacidade escrita na bateria. Na dúvida, escolha a mais baixa.",
     },
     // RU (Russian — Studio's "ru")
     {
@@ -1404,6 +1434,9 @@ static const char* const kStrings[NUM_LANGS][I18N_COUNT] = {
         /* RFID_AUTO       */ "Авто",
         /* RFID_AUTO_HINT  */ "Оба считывателя должны быть включены, с меткой на катушке.",
         /* RFID_AUTO_BEST  */ "Лучший уровень",
+        /* BATTERY         */ "Батарея",
+        /* BATTERY_UNKNOWN */ "Не знаю",
+        /* BATTERY_HINT    */ "Выберите ёмкость, указанную на батарее. Если не уверены, выберите наименьшую.",
     },
     // NL (Dutch — Studio's "nl")
     {
@@ -1528,6 +1561,9 @@ static const char* const kStrings[NUM_LANGS][I18N_COUNT] = {
         /* RFID_AUTO       */ "Auto",
         /* RFID_AUTO_HINT  */ "Beide lezers moeten actief zijn, met een spoel met tag erop.",
         /* RFID_AUTO_BEST  */ "Beste niveau",
+        /* BATTERY         */ "Batterij",
+        /* BATTERY_UNKNOWN */ "Weet ik niet",
+        /* BATTERY_HINT    */ "Kies de capaciteit die op de batterij staat. Kies bij twijfel de laagste.",
     },
 };
 

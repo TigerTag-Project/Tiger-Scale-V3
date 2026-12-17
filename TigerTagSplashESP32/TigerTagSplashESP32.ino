@@ -15,34 +15,34 @@
 //
 //   TABLE OF CONTENTS                                     line range
 //   ---------------------------------------------------- -----------
-//   HARDWARE CONFIGURATION                                 259-  452
-//   OTA CONFIGURATION                                      453-  485
-//   FORWARD DECLARATIONS                                   486-  790
-//   WEIGHT ROUNDING                                        791-  823
-//   GLOBAL OBJECTS                                         824- 1749
-//   CONFIGURATION VARIABLES                               1750- 2179
-//   OLED DISPLAY                                          2180- 2967
-//   CLOUD PARSING                                         2968- 2982
-//   WIFI SETUP                                            2983- 8173
-//   LITTLEFS                                              8174- 8473
-//   FIREBASE AUTHENTICATION                               8474-10156
-//   WEBSOCKET                                            10157-10183
-//   CLOUD WORKER TASK  (non-blocking Firestore on core 0) 10184-10318
-//   UNIFIED WS FRAME BUILDER                             10319-10443
-//   WEIGHT FILTER HELPERS                                10444-10458
-//   POST-SEND STATE RESET (shared by all send paths)     10459-10479
-//   SHARED WEIGHT PUSH HANDLER (used by /api/weight and /api/push-weight) 10480-10583
-//   WEB SERVER                                           10584-11612
-//   CLOUD COMMUNICATION                                  11613-11795
-//   WEIGH WORKFLOW  (IDLE → SCANNING → STABLE_WAIT → SENDING) 11796-12303
-//   mDNS                                                 12304-12341
-//   SCALE                                                12342-12512
-//   ES8311 codec beep (I2S slave mode, Wire I2C @ 0x18)  12513-12630
-//   RFID                                                 12631-13713
-//   OTA — Over-the-air firmware + filesystem update    13714-14393
-//   LVGL bridge + main weigh screen                      14394-15333
-//   Remote live view: the screen out, taps back in       15334-16183
-//   SETUP & LOOP                                         16184-17469
+//   HARDWARE CONFIGURATION                                 261-  454
+//   OTA CONFIGURATION                                      455-  487
+//   FORWARD DECLARATIONS                                   488-  792
+//   WEIGHT ROUNDING                                        793-  825
+//   GLOBAL OBJECTS                                         826- 1751
+//   CONFIGURATION VARIABLES                               1752- 2181
+//   OLED DISPLAY                                          2182- 2969
+//   CLOUD PARSING                                         2970- 2984
+//   WIFI SETUP                                            2985- 8188
+//   LITTLEFS                                              8189- 8488
+//   FIREBASE AUTHENTICATION                               8489-10171
+//   WEBSOCKET                                            10172-10198
+//   CLOUD WORKER TASK  (non-blocking Firestore on core 0) 10199-10333
+//   UNIFIED WS FRAME BUILDER                             10334-10458
+//   WEIGHT FILTER HELPERS                                10459-10473
+//   POST-SEND STATE RESET (shared by all send paths)     10474-10494
+//   SHARED WEIGHT PUSH HANDLER (used by /api/weight and /api/push-weight) 10495-10598
+//   WEB SERVER                                           10599-11627
+//   CLOUD COMMUNICATION                                  11628-11810
+//   WEIGH WORKFLOW  (IDLE → SCANNING → STABLE_WAIT → SENDING) 11811-12318
+//   mDNS                                                 12319-12356
+//   SCALE                                                12357-12527
+//   ES8311 codec beep (I2S slave mode, Wire I2C @ 0x18)  12528-12645
+//   RFID                                                 12646-13728
+//   OTA — Over-the-air firmware + filesystem update    13729-14408
+//   LVGL bridge + main weigh screen                      14409-15348
+//   Remote live view: the screen out, taps back in       15349-16198
+//   SETUP & LOOP                                         16199-17484
 //
 //   To regenerate:  bash scripts/update_toc.sh
 // --- TOC END -----------------------------------------------
@@ -62,6 +62,8 @@ enum OledState : uint8_t {
 #include <lvgl.h>
 #include <WiFi.h>
 #include <lwip/sockets.h>         // live view talks BSD sockets, not AsyncTCP — see §LIVE
+#include <lwip/dns.h>             // __wrap_dns_clear_cache()
+#include <lwip/tcpip.h>           // LOCK_TCPIP_CORE()
 #include <WiFiClientSecure.h>
 #include <AsyncTCP.h>
 #include <ESPAsyncWebServer.h>
@@ -8110,6 +8112,19 @@ settings_done:
 static const uint32_t WIFI_FIRST_RETRY_MS = 15000;
 static const uint32_t WIFI_RETRY_MS       = 30000;
 static uint32_t       gWifiNextRetryMs    = 0;
+
+// The Arduino core empties lwIP's DNS cache on the first lookup after the network
+// comes up, and does it without the lwIP lock. Any lookup still waiting is failed
+// on the spot, in the caller's task: when that is the NTP one, SNTP moves on to
+// its next server, opens a UDP socket, and lwIP aborts with "Required to lock
+// TCPIP core functionality!" -- a reboot during boot whenever DNS is slow.
+// platformio.ini passes --wrap=dns_clear_cache so the call lands here instead.
+extern "C" void __real_dns_clear_cache(void);
+extern "C" void __wrap_dns_clear_cache(void) {
+    LOCK_TCPIP_CORE();
+    __real_dns_clear_cache();
+    UNLOCK_TCPIP_CORE();
+}
 
 void setupWiFi() {
     gMdnsName = String("tigerscale-") + macSuffix4();

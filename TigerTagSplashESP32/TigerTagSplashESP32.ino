@@ -17,32 +17,32 @@
 //   ---------------------------------------------------- -----------
 //   HARDWARE CONFIGURATION                                 259-  452
 //   OTA CONFIGURATION                                      453-  485
-//   FORWARD DECLARATIONS                                   486-  790
-//   WEIGHT ROUNDING                                        791-  823
-//   GLOBAL OBJECTS                                         824- 1749
-//   CONFIGURATION VARIABLES                               1750- 2179
-//   OLED DISPLAY                                          2180- 2967
-//   CLOUD PARSING                                         2968- 2982
-//   WIFI SETUP                                            2983- 8173
-//   LITTLEFS                                              8174- 8473
-//   FIREBASE AUTHENTICATION                               8474-10156
-//   WEBSOCKET                                            10157-10183
-//   CLOUD WORKER TASK  (non-blocking Firestore on core 0) 10184-10318
-//   UNIFIED WS FRAME BUILDER                             10319-10443
-//   WEIGHT FILTER HELPERS                                10444-10458
-//   POST-SEND STATE RESET (shared by all send paths)     10459-10479
-//   SHARED WEIGHT PUSH HANDLER (used by /api/weight and /api/push-weight) 10480-10583
-//   WEB SERVER                                           10584-11612
-//   CLOUD COMMUNICATION                                  11613-11795
-//   WEIGH WORKFLOW  (IDLE → SCANNING → STABLE_WAIT → SENDING) 11796-12303
-//   mDNS                                                 12304-12341
-//   SCALE                                                12342-12512
-//   ES8311 codec beep (I2S slave mode, Wire I2C @ 0x18)  12513-12630
-//   RFID                                                 12631-13713
-//   OTA — Over-the-air firmware + filesystem update    13714-14393
-//   LVGL bridge + main weigh screen                      14394-15333
-//   Remote live view: the screen out, taps back in       15334-16183
-//   SETUP & LOOP                                         16184-17469
+//   FORWARD DECLARATIONS                                   486-  813
+//   WEIGHT ROUNDING                                        814-  846
+//   GLOBAL OBJECTS                                         847- 1772
+//   CONFIGURATION VARIABLES                               1773- 2202
+//   OLED DISPLAY                                          2203- 2990
+//   CLOUD PARSING                                         2991- 3005
+//   WIFI SETUP                                            3006- 8196
+//   LITTLEFS                                              8197- 8496
+//   FIREBASE AUTHENTICATION                               8497-10179
+//   WEBSOCKET                                            10180-10206
+//   CLOUD WORKER TASK  (non-blocking Firestore on core 0) 10207-10344
+//   UNIFIED WS FRAME BUILDER                             10345-10469
+//   WEIGHT FILTER HELPERS                                10470-10484
+//   POST-SEND STATE RESET (shared by all send paths)     10485-10505
+//   SHARED WEIGHT PUSH HANDLER (used by /api/weight and /api/push-weight) 10506-10609
+//   WEB SERVER                                           10610-11638
+//   CLOUD COMMUNICATION                                  11639-11821
+//   WEIGH WORKFLOW  (IDLE → SCANNING → STABLE_WAIT → SENDING) 11822-12329
+//   mDNS                                                 12330-12367
+//   SCALE                                                12368-12538
+//   ES8311 codec beep (I2S slave mode, Wire I2C @ 0x18)  12539-12656
+//   RFID                                                 12657-13739
+//   OTA — Over-the-air firmware + filesystem update    13740-14423
+//   LVGL bridge + main weigh screen                      14424-15363
+//   Remote live view: the screen out, taps back in       15364-16213
+//   SETUP & LOOP                                         16214-17499
 //
 //   To regenerate:  bash scripts/update_toc.sh
 // --- TOC END -----------------------------------------------
@@ -760,6 +760,29 @@ static bool otaApply(const String& url, const String& expectedSha, int updateTyp
                      std::function<void(int, const String&)> onProgress);
 bool otaFetchLatest();
 void pollOtaCommands();
+
+// One TLS session costs about 55 KB of the ~120 KB of internal heap, so two at
+// once do not fit: the second fails with "SSL - Memory allocation failed", or
+// takes the first down with it. The cloud worker runs its own jobs one after the
+// other; the update check lives on other tasks and has to queue behind them.
+// Never call otaFetchLatest() from cloudWorkerTask: it already holds this.
+//
+// A binary semaphore and NOT a mutex. A FreeRTOS mutex lends its holder the
+// priority of whoever waits on it, and takes that back only once the holder has
+// released EVERY mutex it owns. Holding one across a whole HTTPS request meant a
+// priority borrowed inside lwIP was never returned: the worker then span in
+// HTTPClient::getString() above the network tasks it was waiting for, and the
+// task watchdog rebooted the scale seconds into nearly every boot.
+static SemaphoreHandle_t gTlsSlot = []() {
+    SemaphoreHandle_t h = xSemaphoreCreateBinary();
+    if (h) xSemaphoreGive(h);
+    return h;
+}();
+struct TlsTurn {
+    bool held;
+    explicit TlsTurn(TickType_t wait) : held(xSemaphoreTake(gTlsSlot, wait) == pdTRUE) {}
+    ~TlsTurn() { if (held) xSemaphoreGive(gTlsSlot); }
+};
 static void otaSetStatus(const char* status, int progress, const String& message);
 static bool otaBusy();
 static bool otaFirmwareSlotAvailable();   // guards a partial update — see its definition
@@ -10197,6 +10220,8 @@ static uint32_t gProfileLastMs = 0;
 // Kicks off twinWorkerTask in parallel for the twin/containerB fetches.
 static void cloudWorkerTask(void* /*param*/) {
     for (;;) {
+        {
+        TlsTurn turn(portMAX_DELAY);   // released before the idle delay below
         if (gPairHttpReq) {
             PairHttp* pr = (PairHttp*)gPairHttpReq;
             gPairHttpReq = nullptr;
@@ -10291,6 +10316,7 @@ static void cloudWorkerTask(void* /*param*/) {
             gCloudSendPending = false;
             gCloudSendDone    = true;
             Serial.printf("[CLOUD] send done ok=%d\n", ok);
+        }
         }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
@@ -14045,6 +14071,10 @@ bool otaFetchLatest() {
         Serial.println("[OTA] fetch: no WiFi");
         return false;
     }
+    // Declared before the client, so the session is gone before the turn is given
+    // up. Bounded: a worker stuck on a dead link must not hold the check for ever,
+    // and going ahead anyway is no worse than never having waited.
+    TlsTurn turn(pdMS_TO_TICKS(15000));
     WiFiClientSecure client; client.setInsecure();
     HTTPClient http;
     http.setTimeout(8000);

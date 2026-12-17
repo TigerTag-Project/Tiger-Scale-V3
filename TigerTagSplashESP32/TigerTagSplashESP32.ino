@@ -17,32 +17,32 @@
 //   ---------------------------------------------------- -----------
 //   HARDWARE CONFIGURATION                                 259-  452
 //   OTA CONFIGURATION                                      453-  485
-//   FORWARD DECLARATIONS                                   486-  837
-//   WEIGHT ROUNDING                                        838-  870
-//   GLOBAL OBJECTS                                         871- 1796
-//   CONFIGURATION VARIABLES                               1797- 2226
-//   OLED DISPLAY                                          2227- 3014
-//   CLOUD PARSING                                         3015- 3029
-//   WIFI SETUP                                            3030- 8373
-//   LITTLEFS                                              8374- 8673
-//   FIREBASE AUTHENTICATION                               8674-10356
-//   WEBSOCKET                                            10357-10383
-//   CLOUD WORKER TASK  (non-blocking Firestore on core 0) 10384-10518
-//   UNIFIED WS FRAME BUILDER                             10519-10643
-//   WEIGHT FILTER HELPERS                                10644-10658
-//   POST-SEND STATE RESET (shared by all send paths)     10659-10679
-//   SHARED WEIGHT PUSH HANDLER (used by /api/weight and /api/push-weight) 10680-10783
-//   WEB SERVER                                           10784-11812
-//   CLOUD COMMUNICATION                                  11813-11995
-//   WEIGH WORKFLOW  (IDLE → SCANNING → STABLE_WAIT → SENDING) 11996-12503
-//   mDNS                                                 12504-12541
-//   SCALE                                                12542-12712
-//   ES8311 codec beep (I2S slave mode, Wire I2C @ 0x18)  12713-12830
-//   RFID                                                 12831-13913
-//   OTA — Over-the-air firmware + filesystem update    13914-14593
-//   LVGL bridge + main weigh screen                      14594-15533
-//   Remote live view: the screen out, taps back in       15534-16383
-//   SETUP & LOOP                                         16384-17672
+//   FORWARD DECLARATIONS                                   486-  834
+//   WEIGHT ROUNDING                                        835-  867
+//   GLOBAL OBJECTS                                         868- 1793
+//   CONFIGURATION VARIABLES                               1794- 2223
+//   OLED DISPLAY                                          2224- 3011
+//   CLOUD PARSING                                         3012- 3026
+//   WIFI SETUP                                            3027- 8364
+//   LITTLEFS                                              8365- 8664
+//   FIREBASE AUTHENTICATION                               8665-10347
+//   WEBSOCKET                                            10348-10374
+//   CLOUD WORKER TASK  (non-blocking Firestore on core 0) 10375-10509
+//   UNIFIED WS FRAME BUILDER                             10510-10634
+//   WEIGHT FILTER HELPERS                                10635-10649
+//   POST-SEND STATE RESET (shared by all send paths)     10650-10670
+//   SHARED WEIGHT PUSH HANDLER (used by /api/weight and /api/push-weight) 10671-10774
+//   WEB SERVER                                           10775-11803
+//   CLOUD COMMUNICATION                                  11804-11986
+//   WEIGH WORKFLOW  (IDLE → SCANNING → STABLE_WAIT → SENDING) 11987-12494
+//   mDNS                                                 12495-12532
+//   SCALE                                                12533-12703
+//   ES8311 codec beep (I2S slave mode, Wire I2C @ 0x18)  12704-12821
+//   RFID                                                 12822-13904
+//   OTA — Over-the-air firmware + filesystem update    13905-14584
+//   LVGL bridge + main weigh screen                      14585-15524
+//   Remote live view: the screen out, taps back in       15525-16374
+//   SETUP & LOOP                                         16375-17661
 //
 //   To regenerate:  bash scripts/update_toc.sh
 // --- TOC END -----------------------------------------------
@@ -615,14 +615,14 @@ static bool axpPowerOff() {
     if (cfg == 0xFF) return false;   // read failed -- refuse rather than guess
     return axpWrite(0x10, (uint8_t)(cfg | 0x01));
 }
-#if !TS_BOARD_NONB
 // Charge current follows the cell the owner says is fitted (Settings > Battery):
 // the battery is an optional part everyone buys on their own, and the PMIC has no
 // way to know its capacity. About 0.5C, capped at 1000 mA -- the highest value
-// measured here: the AXP2101 die settles at 57 C charging at 200 mA, 73 C at 500,
-// 80 C at 700 and 85 C at 1000, and it throttles itself at 100 C.
-// Entry 0 is "not told": 200 mA, what the bench unit's PMIC ships with and safe
-// for any cell this scale can hold. `minutes` is a computed full charge, shown as
+// measured here: on a -3.5B the AXP2101 die settles at 57 C charging at 200 mA,
+// 73 C at 500, 80 C at 700 and 85 C at 1000; a -3.5 sits at 70 C at 1000. It
+// throttles itself at 100 C.
+// Entry 0 is "not told": 200 mA, what the PMIC ships with on every bench unit and
+// safe for any cell this scale can hold. `minutes` is a computed full charge, shown as
 // an estimate. Currents: multiples of 100 from 200 to 1000 (REG 0x62 encoding).
 struct BatteryOption { uint16_t mAh; uint16_t mA; uint16_t minutes; };
 static const BatteryOption kBatteryOptions[] = {
@@ -654,7 +654,6 @@ static bool axpApplyChargeCurrent() {
                   was, now, (int)mA, axpRead(0x16));
     return now == want;
 }
-#endif
 
 // The battery answer, in one place. It used to live as static locals inside
 // lvglUpdateMainScreen(), which only runs while the main weigh screen is on
@@ -692,13 +691,11 @@ static void pollBatteryState() {
             gBattery.vbus    = vbus;
             gBattery.present = present;
             gBattery.known   = true;
-#if !TS_BOARD_NONB
             // On boot, on every plug-in and when the owner picks another cell:
             // the register falls back to the factory value whenever the PMIC
             // itself loses power.
             if (!vbus) gChargeApplied = false;
             else if (!gChargeApplied) gChargeApplied = axpApplyChargeCurrent();
-#endif
 
             // Hysteresis, and asymmetric on purpose. Near a full cell the
             // charger genuinely alternates between constant-voltage and
@@ -5006,7 +5003,6 @@ static void runLanguageSettings(bool firstBoot) {
     { int16_t dx, dy; uint32_t t0 = millis(); while (tsRead(dx, dy) && millis()-t0 < 1000) delay(20); }
 }
 
-#if !TS_BOARD_NONB
 // Settings > Battery: which cell is fitted, hence how fast it may be charged.
 // Same list shape as the language picker.
 static void runBatterySettings() {
@@ -5143,7 +5139,6 @@ static void runBatterySettings() {
     lv_obj_del(prevScr);
     { int16_t dx, dy; uint32_t t0 = millis(); while (tsRead(dx, dy) && millis()-t0 < 1000) delay(20); }
 }
-#endif
 
 static void drawCalibrateIcon(int16_t cx, int16_t cy, int16_t r, uint16_t color, uint16_t bg) {
     const int8_t PW = 5;   // pill half-width  (pill = PW*2 wide)
@@ -7980,7 +7975,6 @@ static void runSettingsMenu() {
 
         makeRow(CI_CHIP, nullptr, LVCOL_TEXT, "RFID", String(""), SA_HARDWARE);
 
-#if !TS_BOARD_NONB
         // Only on a scale that has a cell, for the reason given at the power-off
         // row below.
         if (gBattery.known && gBattery.present) {
@@ -7989,7 +7983,6 @@ static void runSettingsMenu() {
                     mAh ? String(mAh) + " mAh" + (gBatteryOption == kBatteryOptionCount - 1 ? " +" : "")
                         : String(t(I18N_BATTERY_UNKNOWN)), SA_BATTERY);
         }
-#endif
 
         // When the background check has already spotted a newer release,
         // this row says so from the list itself: orange refresh icon, and
@@ -8211,9 +8204,7 @@ static void runSettingsMenu() {
                 break;
             case SA_LANGUAGE:   runLanguageSettings();   break;
             case SA_HARDWARE:   runHardwareTest();       break;
-#if !TS_BOARD_NONB
             case SA_BATTERY:    runBatterySettings();    break;
-#endif
             case SA_LAN:        runLanSettings();        break;
             case SA_UPDATE:     runOtaMenu();            break;
             case SA_REBOOT:
@@ -16433,9 +16424,7 @@ void setup() {
     gLanguage            = (Language)prefs.getUChar("language", LANG_EN);
     gVolume              = prefs.getUChar("volume",     50);
     gBrightness          = prefs.getUChar("brightness", 100);
-#if !TS_BOARD_NONB
     batteryOptionFromMah(prefs.getUShort("battMah", 0));
-#endif
     gMute                = prefs.getBool ("mute",       false);
     gSoundTheme          = prefs.getUChar("soundTheme", 0);
     servoEnabled         = prefs.getBool("servoEnabled",   false);

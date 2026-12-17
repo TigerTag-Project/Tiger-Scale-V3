@@ -65,7 +65,7 @@ enum OledState : uint8_t {
 #include <WiFiClientSecure.h>
 #include <AsyncTCP.h>
 #include <ESPAsyncWebServer.h>
-#include <HTTPClient.h>
+#include "patient_http.h"          // HTTPClient, minus the busy-wait that tripped the watchdog
 #include <ArduinoJson.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
@@ -6816,7 +6816,7 @@ static void runFirstBootOnboarding() {
 // before returning, or the task would write into a frame that no longer exists.
 // 12 KB of stack because mbedTLS needs the room.
 static void pairHttpRun(PairHttp* r) {
-    WiFiClientSecure client; client.setInsecure();
+    PatientTlsClient client; client.setInsecure();
     HTTPClient http; http.setTimeout(15000);
     if (http.begin(client, r->url)) {
         http.addHeader("Content-Type", "application/json");
@@ -6898,7 +6898,7 @@ static String uidFromIdToken(const String& jwt) {
 // exactly the state /api/firebase/token leaves behind — the same one the web
 // bridge produces, so everything downstream is already written for it.
 static bool firebaseSignInWithCustomToken(const String& customToken) {
-    WiFiClientSecure client; client.setInsecure();
+    PatientTlsClient client; client.setInsecure();
     HTTPClient http; http.setTimeout(15000);
     String url = String("https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=")
                  + String(TIGERTAG_FIREBASE_WEB_API_KEY);
@@ -14045,7 +14045,7 @@ bool otaFetchLatest() {
         Serial.println("[OTA] fetch: no WiFi");
         return false;
     }
-    WiFiClientSecure client; client.setInsecure();
+    PatientTlsClient client; client.setInsecure();
     HTTPClient http;
     http.setTimeout(8000);
     if (!http.begin(client, TIGERSCALE_VERSION_URL)) {

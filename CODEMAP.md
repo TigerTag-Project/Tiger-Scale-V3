@@ -50,9 +50,9 @@ the source, so this table cannot silently disagree with the file.
 | AUDIO | ES8311 codec beep (I2S slave, I2C 0x18) | 12513–12630 |
 | 24 | RFID (PN532 via `PN532Reader`, tag reading) | 12631–13713 |
 | 25 | OTA (firmware + filesystem update) | 13714–14393 |
-| LVGL | LVGL bridge + main weigh screen | 14394–15347 |
-| LIVE | Remote live view: the screen out, taps back in | 15348–16197 |
-| 26 | `setup()` + `loop()` | 16198–17483 |
+| LVGL | LVGL bridge + main weigh screen | 14394–15333 |
+| LIVE | Remote live view: the screen out, taps back in | 15334–16183 |
+| 26 | `setup()` + `loop()` | 16184–17469 |
 
 Two gaps and two oddities in that numbering, all deliberate:
 
